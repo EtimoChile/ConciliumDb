@@ -126,6 +126,7 @@ Before the pre hook of a step runs, every table of the step is checked on both s
 - every source column has a target column, and every pair of columns has the same type family or an [automatic conversion](#type-conversions);
 - the key (the declared `key`, or the source's primary key) exists on both sides, has supported key types (see [Key order](#key-order)), has the same type family on both sides and is not nullable on the target unless declared;
 - a table without a primary key on the source declares a `key`;
+- `hint` and `targetHint` do not contain `/*` or `*/`;
 - the source and the target are not the same table of the same database (same JDBC URL, user, schema and table).
 
 Target columns that the source does not have are left untouched by updates and take their default on inserts; they are listed once in the output. Computed columns of the target (PostgreSQL `GENERATED ALWAYS AS (...) STORED`, Oracle virtual columns) are never written.
@@ -178,6 +179,8 @@ target:
 tables:
   - name: CUSTOMER
     where: STATUS = 'ACTIVE'
+    hint: PARALLEL(4)
+    targetHint: Set(work_mem "256MB")
     delete: true
   - name: ACCOUNT
     where: CUSTOMER_ID IN (SELECT CUSTOMER_ID FROM CUSTOMER WHERE STATUS = 'ACTIVE')
@@ -200,6 +203,8 @@ Per table:
 | `targetName` | `name`, after `nameCase` | target table |
 | `where` | none: whole table | condition on the source (subqueries allowed), sent as written |
 | `targetWhere` | `where` | condition on the target; give it when the target needs other names or another dialect |
+| `hint` | none | optimizer hint for the source read, without the `/*+ */` delimiters |
+| `targetHint` | none (not inherited from `hint`) | optimizer hint for the target read, without the `/*+ */` delimiters |
 | `key` | source primary key | ordered list of source columns that identify a row; required for a table without a primary key |
 | `delete` | `false` | delete target rows of the scope that the source does not have |
 | `columns` | none | map of source column to target column, for names that `nameCase` does not produce |
@@ -207,11 +212,13 @@ Per table:
 
 `where` and `targetWhere` must select the same logical scope. ConciliumDb cannot check that: a narrower target scope hides target rows from deletes, and a wider one makes them deletable. Free `SELECT` statements are not accepted, for the reasons of InitiumDb's DEC-027: the row locator and the key order cannot be added reliably to an arbitrary query. To synchronize the result of a join or an expression, read it from a view on the source.
 
+`hint` and `targetHint` are sent as written inside a `/*+ ... */` comment on the read of their side; the engine decides where the comment goes: right after `SELECT` on Oracle, and before the statement on PostgreSQL, where it takes effect only if the [pg_hint_plan](https://github.com/ossc-db/pg_hint_plan) extension is loaded (otherwise it is an ordinary comment). They apply only to the reads, never to the inserts, updates and deletes on the target. `targetHint` does not default to `hint`, because a hint is specific to one engine and one database's plan. A hint that contains `/*` or `*/` fails validation. ConciliumDb does not check a hint's meaning: Oracle silently ignores an invalid hint and pg_hint_plan only reports it as a message, so look at the plan to confirm it is used. A hint changes how rows are read, never which rows: the scope is `where`/`targetWhere` and the order is the key order, which every stream is checked against.
+
 The order of `tables` is significant: inserts and updates are applied table by table in that order (parents before children), deletes in the reverse order at the end of the step.
 
 ### Names across engines
 
-Fields that name objects (`schema`, `name`, `targetName`, keys of `columns`, `key`, `exclude`) are written **exactly as in the data dictionary**, with the same case, and are double-quoted in the generated SQL (InitiumDb DEC-005). `where`, `targetWhere` and hooks are SQL sent unchanged, so the engine's own case and quoting rules apply.
+Fields that name objects (`schema`, `name`, `targetName`, keys of `columns`, `key`, `exclude`) are written **exactly as in the data dictionary**, with the same case, and are double-quoted in the generated SQL (InitiumDb DEC-005). `where`, `targetWhere`, `hint`, `targetHint` and hooks are SQL sent unchanged, so the engine's own case and quoting rules apply.
 
 Because Oracle stores unquoted names in upper case and PostgreSQL in lower case, `target.nameCase` maps source names to target names when no explicit name is given: `exact` (default), `lower` or `upper`. It applies to the target table name and to every target column name; `targetName` and `columns` override it. A mapping that makes two source columns land on the same target column fails validation.
 
