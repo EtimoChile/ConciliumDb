@@ -1,0 +1,124 @@
+# ConciliumDb — Development Guide
+
+## Setup
+
+Install JDK 25 and Maven 3.9 or newer, and make sure `JAVA_HOME` points to the
+JDK (the compiler targets Java 25).
+
+Install the Git hook so Spotless and the unit tests run on commits:
+
+```bash
+pre-commit install
+```
+
+## Daily workflow
+
+Format and check formatting:
+
+```bash
+mvn spotless:apply
+mvn spotless:check
+```
+
+Run the unit tests, or the whole build:
+
+```bash
+mvn test
+mvn verify
+```
+
+The compiler runs with `-Xlint:all -Werror`. Once the distribution exists
+(PEND-005), `mvn verify` also builds the folder distribution and the `.zip` /
+`.tar.gz` archives under `target/` and runs `DistributionIT` against the
+generated launchers.
+
+Run all hooks without committing:
+
+```bash
+pre-commit run --all-files
+```
+
+Pull requests and pushes to `development` or `main` run `spotless:check` and
+`mvn verify` in GitHub Actions (`quality`). The container jobs are added with
+the first integration tests (PEND-005).
+
+## Coverage
+
+`mvn verify` writes the JaCoCo report to `target/site/jacoco/` once there are
+tests.
+
+## Managing dependencies
+
+Versions are properties in `pom.xml`. JDBC drivers are `provided`: they are on
+the build and test classpath but never in the distribution (DEC-011). When a
+dependency changes, update [`THIRD_PARTY_LICENSES.md`](THIRD_PARTY_LICENSES.md).
+
+## Container integration tests
+
+They are excluded from the default build and need Docker. Each starts a
+disposable engine; never use a shared or production database. The cross-engine
+profile starts one container per engine and synchronizes in both directions.
+
+```bash
+mvn test -Ppostgresql-integration
+mvn test -Poracle-integration
+mvn test -Pcross-engine-integration
+```
+
+The Oracle image is large and slow to start; allow several minutes.
+
+## Code shared with InitiumDb
+
+Secrets, credential providers, configuration names, SQL hooks (directives and
+variables) and SQL literals follow InitiumDb's specification and are ported
+from its code base, renaming the prefixes (`idb` → `cdb`, `IDB_` → `CDB_`).
+The key order (`db/KeyOrder` in InitiumDb, DEC-027 there) is the starting point
+of the merge comparator. Fixes found in either project should be considered for
+the other; extracting a shared library is an open question (PEND-007).
+
+## Credential providers
+
+`cdb-diff` and `cdb-sync` obtain each database password from a
+`CredentialProvider` (`cl.etimo.conciliumdb.core`), looked up by the
+`credential` name of the environment configuration:
+
+```java
+public interface CredentialProvider {
+  String password(String credential);
+}
+```
+
+The built-in `DefaultCredentialProvider` reads the `CDB_CREDENTIAL_<NAME>`
+environment variable and falls back to the encrypted local secrets file. A
+provider for another source (a corporate vault, the secret store of a CI/CD
+platform) implements the same interface. It must:
+
+- never log, print or include the password in an exception message;
+- fail with a `ConciliumDbException` that names the credential and the source,
+  so the command reports it and exits with code `1`;
+- not cache passwords beyond the run of a command.
+
+## Branches and releases
+
+- `development` is the integration branch; work branches start from it and
+  pull requests target it.
+- `main` holds releases only and is protected: changes arrive through a pull
+  request from a `release/X.Y.Z` branch, merged with a merge commit.
+- Releases are tagged `vX.Y.Z` on `main`; the tag triggers the release workflow
+  (added with the distribution, PEND-005).
+
+On the `development` branch the version is `X.Y.Z-SNAPSHOT` (a build in
+progress); a release has no suffix. The release procedure is InitiumDb's:
+
+1. Rename the `Unreleased` heading of `CHANGELOG.md` to the version being
+   released and the release date, and commit it on `development`.
+2. On a branch `release/X.Y.Z` cut from `development`, set the version and
+   commit it: `mvn versions:set -DnewVersion=X.Y.Z -DgenerateBackupPoms=false`,
+   then `git commit -am "Release X.Y.Z"`. Push the branch and merge it into
+   `main` with a pull request, using a merge commit (not squash).
+3. After the merge, tag the merge commit on `main` and push the tag:
+   `git tag vX.Y.Z && git push origin vX.Y.Z`.
+4. The release workflow checks that the tag equals the pom version, runs
+   `mvn clean verify` and publishes the GitHub release with the archives and
+   `SHA256SUMS`.
+5. Back on `development`, merge `main` and move to the next snapshot.
