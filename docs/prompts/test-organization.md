@@ -28,6 +28,9 @@ Contract-to-class map (extend as contracts are defined):
 |---|---|
 | README > Initialization (`cdb-init`) | `ProjectInitializationTest` |
 | README > Local secrets (`cdb-crypt`) | `SecretEncryptionTest` |
+| README > Job configuration, Environment configuration | `ConfigurationTest` |
+| README > Connections and secrets (credential provider, JDBC resolver) | `CredentialTest` |
+| README > Commands (`--help`, `--version`, arguments) | `CommandLineTest` |
 | README > Installation (launchers, `lib/`) | `DistributionIT` (Failsafe, runs after `package` in `mvn verify`) |
 | README > How the merge works | `MergeTest` |
 | README > Key order | `KeyOrderTest`; per engine `integration/<engine>/*KeyOrderTest`; `integration/cross/CrossKeyOrderTest` |
