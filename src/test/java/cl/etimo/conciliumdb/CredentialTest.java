@@ -50,6 +50,18 @@ class CredentialTest {
   }
 
   @Test
+  void anExplicitlyEmptyCredentialVariableIsAnEmptyPassword() throws IOException {
+    // Spec: README.md > Connections and secrets (CDB_CREDENTIAL_<NAME> first)
+    // Given
+    Path file = secrets("{\"CRM\": \"stale\"}");
+    // When
+    String password =
+        provider(EnvironmentConfig.PREFIX, Map.of("CDB_CREDENTIAL_CRM", ""), file).password("CRM");
+    // Then
+    assertThat(password).isEmpty();
+  }
+
+  @Test
   void passwordComesFromTheCredentialVariableFirst() throws IOException {
     // Spec: README.md > Connections and secrets (CDB_CREDENTIAL_<NAME>)
     // Given

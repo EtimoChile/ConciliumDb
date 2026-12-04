@@ -49,7 +49,7 @@ public final class DefaultCredentialProvider implements CredentialProvider {
   @Override
   public String password(String credential) {
     String fromEnv = env.get(variableName(prefix, credential));
-    if (fromEnv != null && !fromEnv.isEmpty()) {
+    if (fromEnv != null) {
       return fromEnv;
     }
     return SecretsFile.resolve(secretsFile, credential, key, newKey, notice);

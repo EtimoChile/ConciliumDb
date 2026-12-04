@@ -270,6 +270,22 @@ class ProjectInitializationTest {
   }
 
   @Test
+  void initFailsOnAnEnvironmentFileWithASecondDocumentAndLeavesItUntouched() throws IOException {
+    // Spec: README.md > Initialization (existing entries are never lost)
+    // Given
+    Files.createDirectories(config());
+    Path env = config().resolve("qa.yml");
+    String content = "version: 1\nenvironment: qa\n---\ndatabases:\n  GL: {}\n";
+    Files.writeString(env, content);
+    // When
+    CliRun run = init("--pair", "CRM:CRM");
+    // Then
+    assertThat(run.exitCode()).isEqualTo(1);
+    assertThat(read(env)).isEqualTo(content);
+    assertThat(job()).doesNotExist();
+  }
+
+  @Test
   void initFailsOnMalformedJobFileWithoutEchoingItAndWritesNothing() throws IOException {
     // Spec: README.md > Initialization
     // Given

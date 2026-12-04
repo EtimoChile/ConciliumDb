@@ -125,6 +125,20 @@ class SecretEncryptionTest {
   }
 
   @Test
+  void cryptFailsOnTrailingContentAndLeavesTheFileUntouched() throws IOException {
+    // Spec: README.md > Local secrets (malformed files are never rewritten)
+    // Given
+    String content = "{\"CRM\": \"hunter2\"} {\"GL\": \"other\"}";
+    writeSecrets(content);
+    // When
+    CliRun run = CliRun.crypt(NO_ENV, home, "--environment", "qa");
+    // Then
+    assertThat(run.exitCode()).isEqualTo(1);
+    assertThat(Files.readString(secrets())).isEqualTo(content);
+    assertThat(run.out() + run.err()).doesNotContain("hunter2").doesNotContain("other");
+  }
+
+  @Test
   void cryptFailsOnMalformedSecretsFileWithoutLeakingItsContent() throws IOException {
     // Spec: README.md > Local secrets
     // Given
