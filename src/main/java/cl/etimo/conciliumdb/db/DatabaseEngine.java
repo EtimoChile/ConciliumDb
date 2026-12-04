@@ -1,0 +1,195 @@
+package cl.etimo.conciliumdb.db;
+
+import cl.etimo.conciliumdb.core.ColumnType;
+import cl.etimo.conciliumdb.core.ValueException;
+import java.io.ByteArrayInputStream;
+import java.io.StringReader;
+import java.math.BigDecimal;
+import java.sql.Blob;
+import java.sql.Connection;
+import java.sql.PreparedStatement;
+import java.sql.ResultSet;
+import java.sql.SQLException;
+import java.sql.Types;
+import java.time.Instant;
+import java.time.LocalDate;
+import java.time.LocalDateTime;
+import java.time.OffsetDateTime;
+import java.time.ZoneOffset;
+import java.util.Comparator;
+import java.util.Optional;
+
+/**
+ * Engine contract (README.md > "Runtime and database support"): what ConciliumDb needs from each
+ * engine to read both sides in the canonical key order, compare values as the target stores them
+ * and write the target by row locator. A thin profile per engine; everything else is
+ * engine-independent.
+ */
+public interface DatabaseEngine {
+
+  /** Engine name as written in environment files ({@code oracle}, {@code postgresql}). */
+  String name();
+
+  /**
+   * Describes table {@code table} of {@code schema} (the session's current schema when {@code
+   * null}) from the data dictionary: its columns, what each stores and whether it can be a key, and
+   * its primary key. Names are used exactly as written. Empty when the table does not exist.
+   */
+  Optional<TableDescription> describe(Connection connection, String schema, String table)
+      throws SQLException;
+
+  /**
+   * The {@code ORDER BY} expression of a key column, {@code quotedColumn} being its quoted name,
+   * that sorts as {@link #keyComparator} compares (DEC-006); {@code NULLS FIRST} is added by the
+   * caller. Only for columns whose {@link TableDescription.Column#keyUnsupported} is {@code null}.
+   */
+  String keyOrderExpression(ColumnType type, String quotedColumn);
+
+  /**
+   * The comparator of two non-null canonical values of a key column of this type, the order {@link
+   * #keyOrderExpression} produces. The merge compares keys with the target's comparators.
+   */
+  Comparator<Object> keyComparator(ColumnType type);
+
+  /** The select-list expression that reads a column. Defaults to the quoted column. */
+  default String selectExpression(ColumnType type, String quotedColumn) {
+    return quotedColumn;
+  }
+
+  /**
+   * Reads column {@code index} of the current row, selected by {@link #selectExpression}, as a
+   * canonical value of its family (see {@link cl.etimo.conciliumdb.core.TypeFamily}), or {@code
+   * null}. Dates and timestamps are read free of the JVM's time zone. Defaults to standard JDBC.
+   *
+   * @throws ValueException when the value has no canonical form
+   */
+  default Object read(ResultSet rows, int index, ColumnType type) throws SQLException {
+    return switch (type.family()) {
+      case TEXT, ENGINE_SPECIFIC -> rows.getString(index);
+      case EXACT_NUMBER -> rows.getBigDecimal(index);
+      case FLOATING_POINT -> {
+        double value = type.single() ? rows.getFloat(index) : rows.getDouble(index);
+        yield rows.wasNull() ? null : value;
+      }
+      case DATE_TIME ->
+          type.dateOnly()
+              ? Optional.ofNullable(rows.getObject(index, LocalDate.class))
+                  .map(LocalDate::atStartOfDay)
+                  .orElse(null)
+              : rows.getObject(index, LocalDateTime.class);
+      case DATE_TIME_ZONE ->
+          Optional.ofNullable(rows.getObject(index, OffsetDateTime.class))
+              .map(OffsetDateTime::toInstant)
+              .orElse(null);
+      case BINARY -> {
+        if (!type.lob()) {
+          yield rows.getBytes(index);
+        }
+        Blob blob = rows.getBlob(index);
+        if (blob == null) {
+          yield null;
+        }
+        try {
+          yield blob.getBytes(1, Math.toIntExact(blob.length()));
+        } finally {
+          blob.free();
+        }
+      }
+      case BOOLEAN -> {
+        boolean value = rows.getBoolean(index);
+        yield rows.wasNull() ? null : value;
+      }
+    };
+  }
+
+  /** The placeholder that writes a column ({@code CAST(? AS ...)} and the like). Defaults to ?. */
+  default String placeholder(ColumnType type) {
+    return "?";
+  }
+
+  /**
+   * Binds the canonical value {@code value} (as {@link cl.etimo.conciliumdb.core.Values#toTarget}
+   * gives it, {@code null} included) to the placeholder of a column of type {@code type}. Defaults
+   * to standard JDBC.
+   */
+  default void bind(PreparedStatement statement, int index, Object value, ColumnType type)
+      throws SQLException {
+    if (value == null) {
+      statement.setNull(index, type.sqlType());
+      return;
+    }
+    switch (type.family()) {
+      case TEXT -> {
+        String text = (String) value;
+        // national types (Oracle NCHAR, NVARCHAR2, NCLOB) bind as such, so the value is not
+        // converted through the database character set first
+        boolean national =
+            switch (type.sqlType()) {
+              case Types.NCHAR, Types.NVARCHAR, Types.LONGNVARCHAR, Types.NCLOB -> true;
+              default -> false;
+            };
+        if (type.lob()) {
+          StringReader reader = new StringReader(text);
+          if (national) {
+            statement.setNCharacterStream(index, reader, text.length());
+          } else {
+            statement.setCharacterStream(index, reader, text.length());
+          }
+        } else if (national) {
+          statement.setNString(index, text);
+        } else {
+          statement.setString(index, text);
+        }
+      }
+      case ENGINE_SPECIFIC -> statement.setString(index, (String) value);
+      case EXACT_NUMBER -> statement.setBigDecimal(index, (BigDecimal) value);
+      case FLOATING_POINT -> {
+        double number = (Double) value;
+        if (type.single()) {
+          statement.setFloat(index, (float) number);
+        } else {
+          statement.setDouble(index, number);
+        }
+      }
+      case DATE_TIME -> {
+        LocalDateTime time = (LocalDateTime) value;
+        statement.setObject(index, type.dateOnly() ? time.toLocalDate() : time);
+      }
+      case DATE_TIME_ZONE -> statement.setObject(index, ((Instant) value).atOffset(ZoneOffset.UTC));
+      case BINARY -> {
+        byte[] bytes = (byte[]) value;
+        if (type.lob()) {
+          statement.setBinaryStream(index, new ByteArrayInputStream(bytes), bytes.length);
+        } else {
+          statement.setBytes(index, bytes);
+        }
+      }
+      case BOOLEAN -> statement.setBoolean(index, (Boolean) value);
+    }
+  }
+
+  /** Select-list expression that reads a target row's locator as text (Oracle {@code ROWID}). */
+  String locator();
+
+  /**
+   * Condition that matches the row whose locator, as {@link #locator} read it, is bound by {@link
+   * #bindLocator}.
+   */
+  String locatorMatches();
+
+  /**
+   * Binds a locator to the placeholders of {@link #locatorMatches} starting at {@code index} and
+   * returns the index after them. By default the condition has one placeholder for the whole text.
+   */
+  default int bindLocator(PreparedStatement statement, int index, String locator)
+      throws SQLException {
+    statement.setString(index, locator);
+    return index + 1;
+  }
+
+  /**
+   * Places the optimizer hint {@code hint} (written without {@code /*+ * /}) in the read statement
+   * {@code select}, which starts with {@code SELECT } (DEC-017).
+   */
+  String withHint(String select, String hint);
+}

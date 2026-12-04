@@ -228,16 +228,16 @@ The merge needs both streams in the same order, and it needs to know that order 
 
 | Key type | Canonical order | Oracle `ORDER BY` | PostgreSQL `ORDER BY` |
 | --- | --- | --- | --- |
-| Text | Unicode code points (the byte order of UTF-8) | `NLSSORT(k, 'NLS_SORT=BINARY')` on a Unicode database character set | `k COLLATE "C"` on a UTF-8 database |
+| Text | Unicode code points (the byte order of UTF-8) | `NLSSORT(k, 'NLS_SORT=BINARY')` on an `AL32UTF8` database character set | `k COLLATE "C"` on a UTF-8 database |
 | Exact number | numeric value (`1` = `1.00`) | `k` | `k` |
 | Date and timestamp without time zone | local date-time | `k` | `k` |
 | Timestamp with time zone | instant | `SYS_EXTRACT_UTC(k)` | `k` |
 | Binary (`RAW`, `bytea`) | unsigned bytes, shorter prefix first | `k` | `k` |
 | `NULL` | first | `NULLS FIRST` | `NULLS FIRST` |
 
-- On Oracle `''` is `NULL`; a key value that is `''` in a PostgreSQL source sorts with the `NULL`s when the target is Oracle, because the comparison uses the target's view of the value (see [Comparing values](#comparing-values)). A `CHAR` key compares blank-padded.
-- A database whose character set does not sort in code point order under its binary sort (for example an Oracle single-byte set such as `WE8MSWIN1252`) cannot produce the canonical order for text keys: validation fails for such text keys. Supporting them needs an external sort (see [Open questions](#open-questions)).
-- Binary floating point, LOBs, intervals, `json`, arrays and object types cannot be key columns, nor can Oracle text keys longer than the `NLSSORT` limit.
+- On Oracle `''` is `NULL`; a key value that is `''` in a PostgreSQL source sorts with the `NULL`s when the target is Oracle, because the comparison uses the target's view of the value (see [Comparing values](#comparing-values)). An Oracle `CHAR` key compares blank-padded, as Oracle does; a PostgreSQL `char(n)` key ignores its trailing blanks, as PostgreSQL does (a trailing tab or line break stays significant in both).
+- A database whose character set does not sort in code point order under its binary sort (for example an Oracle single-byte set such as `WE8MSWIN1252`) cannot produce the canonical order for text keys: validation fails for such text keys. Oracle `NCHAR` and `NVARCHAR2` keys fail for the same reason: the national character sets (`AL16UTF16`, `UTF8`) sort characters outside the Basic Multilingual Plane in UTF-16 order, not code point order. Supporting them needs an external sort (see [Open questions](#open-questions)).
+- Binary floating point, booleans, LOBs, intervals, `uuid`, `json`, arrays and other engine-specific or object types cannot be key columns, nor can Oracle text keys longer than the `NLSSORT` limit of 2000 bytes (`DATA_LENGTH`).
 - Key columns are never converted: a key must have the same type family on both sides, because a number and its text sort differently (`9` < `10`, but `'10'` < `'9'`) and the two streams would not be in the same order.
 - The order check of [How the merge works](#how-the-merge-works) guards every stream: an engine that does not deliver the canonical order fails the table instead of producing wrong inserts and deletes.
 
@@ -245,13 +245,13 @@ The merge needs both streams in the same order, and it needs to know that order 
 
 Each column pair is compared in a canonical value model, after converting the source value **to what the target column would store**:
 
-- **Text** compares by code points. Trailing blanks of `CHAR` columns are not significant. On an Oracle target, `''` is `NULL`. Text that the target's character set cannot represent fails the table (it would be stored as a replacement character).
-- **Exact numbers** compare by value, so `1` and `1.00` are equal. A value with more digits than the target's precision or scale fails the table (the target would round it).
+- **Text** compares by code points. Trailing blanks of `CHAR` columns are not significant, but an all-blank value is not an empty one. A value longer than a PostgreSQL `varchar(n)` fails, as PostgreSQL would silently drop its excess trailing blanks. On an Oracle target, `''` (and an empty `RAW`) is `NULL`; an empty `CLOB`, `NCLOB` or `BLOB` stays an empty LOB, distinct from `NULL`. Text that the target's character set cannot represent fails the table (it would be stored as a replacement character): on Oracle, a Unicode character set (`AL32UTF8`, `UTF8`, `AL16UTF16`) holds every character and the known single-byte sets (`WE8MSWIN1252`, `WE8ISO8859P1` and the like) are checked value by value, while a text column in any other character set fails validation; PostgreSQL rejects such a character on its own.
+- **Exact numbers** compare by value, so `1` and `1.00` are equal. A value with more digits than the target's precision or scale fails the table (the target would round it); an Oracle `NUMBER` without precision keeps 38 significant digits. Zero fits every exact column. A PostgreSQL `numeric` `NaN` or infinity, which no Oracle `NUMBER` and no exact number holds, fails the table when read.
 - **Binary floating point** compares bit for bit, with every `NaN` equal to `NaN`. A float copied to an exact column is converted through its shortest decimal form and must fit as above.
 - **Dates and timestamps without time zone** compare as local date-times, never through the JVM's time zone (InitiumDb DEC-015). A time of day or a fraction of a second that the target type cannot hold (Oracle `DATE` has no fraction, PostgreSQL `date` no time) fails the table unless it is zero.
 - **Timestamps with time zone** compare as instants.
 - **Binary values** compare byte for byte.
-- **LOBs** (`CLOB`, `NCLOB`, `BLOB`, PostgreSQL `text` and `bytea` of any size) are compared by streaming both values chunk by chunk, in bounded memory. Within one engine they may instead be compared in SQL, as in InitiumDb's DEC-027, so that unchanged LOBs never travel.
+- **LOBs** (Oracle `CLOB`, `NCLOB`, `BLOB`) are compared by streaming both values chunk by chunk, in bounded memory. PostgreSQL `text` and `bytea` are ordinary columns, read whole. Within one engine they may instead be compared in SQL, as in InitiumDb's DEC-027, so that unchanged LOBs never travel.
 - **`NULL`** equals only `NULL`.
 
 When the two columns have different types, the source value is first [converted](#type-conversions) to the target's type and then compared as above.
@@ -280,12 +280,12 @@ Columns of the same family are compared and written directly, under the rules ab
 | Exact number | Boolean | `1` → `true`, `0` → `false`; any other number fails |
 | Exact number | Binary floating point | only if the double (or float) holds the decimal exactly (`0.5` yes, `0.1` no) |
 | Binary floating point | Exact number | through its shortest decimal form (`0.1`), which must fit the target's precision and scale; `NaN` and the infinities fail |
-| Exact number | Text | plain notation with the scale as stored, no exponent, no grouping: `12345`, `-1234.50` |
-| Text | Exact number | strict parse of that notation (optional `-`, digits, optional `.` and digits); spaces, `+`, exponents, grouping and locale separators fail |
+| Exact number | Text | plain notation with the source column's declared scale (the value's own when none is declared), no exponent, no grouping: `12345`, `-1234.50` |
+| Text | Exact number | strict parse of that notation (optional `-`, digits without leading zeros, optional `.` and digits); spaces, `+`, exponents, grouping, locale separators, leading zeros (`01`), a negative zero (`-0`) and a fraction other than the one the target reads back (as many digits as its declared scale, none for a scale of zero or less, no trailing zeros when the scale floats: `1.20` into `numeric(10,1)` or `1` into `numeric(10,2)`) fail, since they would not come back as the same text |
 | Binary floating point | Text | shortest decimal form that reads back to the same value (`0.1`, `4.9E-324`, `NaN`, `Infinity`) |
 | Text | Binary floating point | strict parse of that form; it must read back to the same text |
 | Date and time | Text | `yyyy-MM-dd` for a date, `yyyy-MM-dd HH:mm:ss` with a fraction without trailing zeros (`2026-11-27 13:45:00.123`) for a timestamp |
-| Text | Date and time | strict parse of those forms, also with an ISO `T`; anything else fails |
+| Text | Date and time | strict parse of those forms (with the date's form for a date column and no trailing zeros in the fraction, so that it comes back as the same text), also with an ISO `T` in place of the blank; anything else fails |
 | Date | Timestamp | at midnight |
 | Timestamp | Date | only if the time of day is zero; Oracle `DATE` holds a time of day, so it is a timestamp to PostgreSQL `timestamp` and a date only to PostgreSQL `date` under this rule |
 
