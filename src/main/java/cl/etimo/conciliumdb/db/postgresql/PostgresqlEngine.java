@@ -22,17 +22,29 @@ import java.util.Optional;
 /** PostgreSQL profile of the engine contract. */
 public final class PostgresqlEngine implements DatabaseEngine {
 
-  /** Columns with their type and, for a domain, the type and modifier of its base type. */
+  /**
+   * Columns with their type and, for a domain, the type and modifier of its underlying base type:
+   * the domain chain (a domain over a domain) is followed to its end, keeping the outermost
+   * modifier that is set, as PostgreSQL's {@code getBaseTypeAndTypmod} does.
+   */
   private static final String DESCRIBE =
-      "SELECT a.attname, format_type(a.atttypid, a.atttypmod) AS full_type, b.typname AS base_type,"
-          + " CASE WHEN t.typtype = 'd' THEN t.typtypmod ELSE a.atttypmod END AS modifier,"
+      "SELECT a.attname, format_type(a.atttypid, a.atttypmod) AS full_type,"
+          + " base.typname AS base_type, base.modifier,"
           + " a.attnotnull, a.attgenerated <> '' AS generated"
           + " FROM pg_catalog.pg_attribute a"
           + " JOIN pg_catalog.pg_class c ON c.oid = a.attrelid"
           + " JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace"
-          + " JOIN pg_catalog.pg_type t ON t.oid = a.atttypid"
-          + " JOIN pg_catalog.pg_type b"
-          + " ON b.oid = CASE WHEN t.typtype = 'd' THEN t.typbasetype ELSE t.oid END"
+          + " CROSS JOIN LATERAL ("
+          + "WITH RECURSIVE chain(type_oid, modifier) AS ("
+          + "SELECT a.atttypid, a.atttypmod"
+          + " UNION ALL"
+          + " SELECT d.typbasetype,"
+          + " CASE WHEN chain.modifier >= 0 THEN chain.modifier ELSE d.typtypmod END"
+          + " FROM chain JOIN pg_catalog.pg_type d ON d.oid = chain.type_oid"
+          + " WHERE d.typtype = 'd')"
+          + " SELECT t.typname, chain.modifier"
+          + " FROM chain JOIN pg_catalog.pg_type t ON t.oid = chain.type_oid"
+          + " WHERE t.typtype <> 'd') base"
           + " WHERE n.nspname = ? AND c.relname = ? AND a.attnum > 0 AND NOT a.attisdropped"
           + " ORDER BY a.attnum";
 
