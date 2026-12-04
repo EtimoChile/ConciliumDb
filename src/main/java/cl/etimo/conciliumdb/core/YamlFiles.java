@@ -84,9 +84,14 @@ final class YamlFiles {
     return value.asText();
   }
 
+  /**
+   * Returns {@code false} only when the field is absent. A field present without a value ({@code
+   * field:} or {@code field: null}) fails like any other non-boolean, so a malformed flag never
+   * reads as {@code false}.
+   */
   static boolean optionalBoolean(JsonNode node, String field, Path file) {
     JsonNode value = node.get(field);
-    if (value == null || value.isNull()) {
+    if (value == null) {
       return false;
     }
     if (!value.isBoolean()) {

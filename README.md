@@ -344,7 +344,7 @@ databases:
 
 - **Names.** Aliases and credential names are upper case: letters `A-Z`, digits and `_`, starting with a letter. Lookups are exact.
 - **`credential`** is optional and defaults to the alias.
-- **`protected`** is optional, at the top of the environment file (see below).
+- **`protected`** is optional, at the top of the environment file (see below). When present it must be `true` or `false`: `protected:` without a value, or `protected: null`, fails instead of reading as unprotected.
 - **Environment variables.** `CDB_<ALIAS>_ENGINE`, `CDB_<ALIAS>_URL` and `CDB_<ALIAS>_USER` override the file, and the password comes from `CDB_CREDENTIAL_<NAME>`. When `--source-environment` names another environment, these variables apply to the target only, and every source alias reads `CDB_SOURCE_<ALIAS>_ENGINE`, `CDB_SOURCE_<ALIAS>_URL`, `CDB_SOURCE_<ALIAS>_USER` and `CDB_SOURCE_CREDENTIAL_<NAME>` instead, so one shell can hold both environments without ambiguity. When source and target are the same environment, every alias uses the `CDB_` variables.
 - **`databases`** may be omitted, for an environment file that only declares `protected: true` and takes every database from variables.
 

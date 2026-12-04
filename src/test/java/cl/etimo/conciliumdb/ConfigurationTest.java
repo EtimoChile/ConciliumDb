@@ -264,7 +264,7 @@ class ConfigurationTest {
 
   @Test
   void protectedVariableSetButEmptyFailsInsteadOfDisablingTheGuard() {
-    // Spec: README.md > Protected environments (only true or false)
+    // Spec: README.md > Protected environments
     // Given: an environment that comes entirely from variables
     Map<String, String> vars =
         Map.of(
@@ -286,6 +286,19 @@ class ConfigurationTest {
     assertThatThrownBy(() -> qa(NO_ENV, EnvironmentConfig.PREFIX, "CRM"))
         .hasMessageContaining("'protected'")
         .hasMessageContaining("true or false");
+  }
+
+  @Test
+  void protectedWithoutAValueFailsInsteadOfDisablingTheGuard() throws IOException {
+    // Spec: README.md > Protected environments
+    for (String declaration : List.of("protected:\n", "protected: null\n", "protected: ~\n")) {
+      // Given
+      write("qa.yml", QA.replace("environment: qa\n", "environment: qa\n" + declaration));
+      // Then
+      assertThatThrownBy(() -> qa(NO_ENV, EnvironmentConfig.PREFIX, "CRM"))
+          .hasMessageContaining("'protected'")
+          .hasMessageContaining("true or false");
+    }
   }
 
   @Test
