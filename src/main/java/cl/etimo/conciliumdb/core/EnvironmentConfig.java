@@ -110,7 +110,8 @@ public record EnvironmentConfig(
 
   private static boolean protectedVariable(Map<String, String> env) {
     String value = env.get(PROTECTED_VARIABLE);
-    if (value == null || value.isEmpty() || value.equals("false")) {
+    // Set but empty (an unsubstituted template, say) is an error, never a silent "not protected".
+    if (value == null || value.equals("false")) {
       return false;
     }
     if (value.equals("true")) {

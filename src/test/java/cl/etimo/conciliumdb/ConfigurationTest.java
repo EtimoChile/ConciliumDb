@@ -263,6 +263,21 @@ class ConfigurationTest {
   }
 
   @Test
+  void protectedVariableSetButEmptyFailsInsteadOfDisablingTheGuard() {
+    // Spec: README.md > Protected environments (only true or false)
+    // Given: an environment that comes entirely from variables
+    Map<String, String> vars =
+        Map.of(
+            "CDB_PROTECTED", "",
+            "CDB_GL_ENGINE", "oracle",
+            "CDB_GL_URL", "jdbc:oracle:thin:@//h:1521/S",
+            "CDB_GL_USER", "u");
+    // Then
+    assertThatThrownBy(() -> qa(vars, EnvironmentConfig.PREFIX, "GL"))
+        .hasMessageContaining("CDB_PROTECTED must be 'true' or 'false'");
+  }
+
+  @Test
   void protectedMustBeABoolean() throws IOException {
     // Spec: README.md > Protected environments
     // Given

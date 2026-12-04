@@ -236,6 +236,32 @@ class ProjectInitializationTest {
   }
 
   @Test
+  void initRejectsAJobFileAndAnEnvironmentFileAtTheSamePathAndWritesNothing() {
+    // Spec: README.md > Initialization (never overwrites)
+    // Given: the configuration directory is the job directory and the environment is "job"
+    for (String environment : List.of("job", "JOB")) {
+      // When
+      CliRun run =
+          CliRun.init(
+              NO_ENV,
+              home,
+              "--job",
+              job().toString(),
+              "--config-dir",
+              job().toString(),
+              "--environment",
+              environment,
+              "--pair",
+              "CRM:CRM");
+      // Then
+      assertThat(run.exitCode()).isEqualTo(1);
+      assertThat(run.err()).contains("same path");
+      assertThat(job()).doesNotExist();
+      assertThat(MasterKey.keyPath(home)).doesNotExist();
+    }
+  }
+
+  @Test
   void initFailsWithoutPairs() {
     // Spec: README.md > Initialization (at least one --pair)
     // When

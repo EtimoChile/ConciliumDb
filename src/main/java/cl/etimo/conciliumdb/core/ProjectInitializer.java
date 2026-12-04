@@ -148,6 +148,7 @@ public final class ProjectInitializer {
           unchanged);
     }
 
+    requireDistinct(changes, unchanged);
     List<Path> created = new ArrayList<>();
     List<Path> updated = new ArrayList<>();
     for (Change change : changes) {
@@ -155,6 +156,27 @@ public final class ProjectInitializer {
       (change.existed() ? updated : created).add(change.file());
     }
     return new Report(created, updated, unchanged);
+  }
+
+  /**
+   * Fails when two planned files resolve to the same path (for example the job file and the
+   * environment file of an environment named {@code job} when the configuration directory is the
+   * job directory), since the second write would replace the first. Paths are compared ignoring
+   * case, so the check also holds on case-insensitive file systems.
+   */
+  private static void requireDistinct(List<Change> changes, List<Path> unchanged) {
+    Set<String> seen = new HashSet<>();
+    List<Path> files = new ArrayList<>(unchanged);
+    changes.forEach(c -> files.add(c.file()));
+    for (Path file : files) {
+      Path normalized = file.toAbsolutePath().normalize();
+      if (!seen.add(normalized.toString().toLowerCase(Locale.ROOT))) {
+        throw new ConciliumDbException(
+            "Two configuration files resolve to the same path "
+                + normalized
+                + ": use a --config-dir outside the job directory or another environment name.");
+      }
+    }
   }
 
   /**
