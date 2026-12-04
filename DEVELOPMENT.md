@@ -89,7 +89,9 @@ public interface CredentialProvider {
 ```
 
 The built-in `DefaultCredentialProvider` reads the `CDB_CREDENTIAL_<NAME>`
-environment variable and falls back to the encrypted local secrets file. A
+environment variable (`CDB_SOURCE_CREDENTIAL_<NAME>` for the source of another
+environment; the prefix is a constructor argument) and falls back to the
+encrypted local secrets file. A
 provider for another source (a corporate vault, the secret store of a CI/CD
 platform) implements the same interface. It must:
 

@@ -344,8 +344,9 @@ databases:
 
 - **Names.** Aliases and credential names are upper case: letters `A-Z`, digits and `_`, starting with a letter. Lookups are exact.
 - **`credential`** is optional and defaults to the alias.
-- **`protected`** is optional, at the top of the environment file (see below).
-- **Environment variables.** `CDB_<ALIAS>_ENGINE`, `CDB_<ALIAS>_URL` and `CDB_<ALIAS>_USER` override the file, and the password comes from `CDB_CREDENTIAL_<NAME>`. When the source environment differs from the target environment and both define the same alias, the variables apply to the target; the source uses `CDB_SOURCE_<ALIAS>_ENGINE`, `CDB_SOURCE_<ALIAS>_URL`, `CDB_SOURCE_<ALIAS>_USER` and `CDB_SOURCE_CREDENTIAL_<NAME>`.
+- **`protected`** is optional, at the top of the environment file (see below). When present it must be `true` or `false`: `protected:` without a value, or `protected: null`, fails instead of reading as unprotected.
+- **Environment variables.** `CDB_<ALIAS>_ENGINE`, `CDB_<ALIAS>_URL` and `CDB_<ALIAS>_USER` override the file, and the password comes from `CDB_CREDENTIAL_<NAME>`. When `--source-environment` names another environment, these variables apply to the target only, and every source alias reads `CDB_SOURCE_<ALIAS>_ENGINE`, `CDB_SOURCE_<ALIAS>_URL`, `CDB_SOURCE_<ALIAS>_USER` and `CDB_SOURCE_CREDENTIAL_<NAME>` instead, so one shell can hold both environments without ambiguity. When source and target are the same environment, every alias uses the `CDB_` variables.
+- **`databases`** may be omitted, for an environment file that only declares `protected: true` and takes every database from variables.
 
 ### Protected environments
 
@@ -359,7 +360,7 @@ protected: true
 
 - `cdb-sync` refuses to run, before reading any row, when a target alias resolves in a protected environment and `--confirm` does not name that environment exactly (`--confirm prod`). The confirmation names the environment, not a yes/no answer, so a command copied from another environment does not pass.
 - `cdb-diff` never needs it, since it writes nothing; reading a protected environment as a source needs no confirmation either.
-- When every database of an environment comes from environment variables and there is no file, `CDB_PROTECTED=true` plays the same role.
+- `CDB_PROTECTED=true` protects the target environment as well, which covers an environment whose databases all come from environment variables and that has no file. The variable can only add protection: `CDB_PROTECTED=false` does not lift `protected: true` from a file, and any value other than `true` or `false`, an empty one included, fails.
 - The recommended practice for protected targets is to run `cdb-diff` first and review its counts, then `cdb-sync` with `--confirm`, and to use an account that holds only the privileges of the job (`DELETE` only on tables with `delete: true`).
 
 ## Connections and secrets
@@ -368,7 +369,7 @@ Secrets are never stored in the job files and never appear in logs. The built-in
 
 ### Initialization
 
-`cdb-init` is **cumulative and never overwrites**, like `idb-init`. `--pair` is repeatable (at least one) and takes `SOURCE:TARGET`, or `ENGINE:SOURCE:ENGINE:TARGET` to set the engines of new environment entries (`oracle` or `postgresql`, default `oracle`). For each pair it ensures a step in `job.yml`, a `<SOURCE>.<TARGET>.tables.yml` template and empty hooks in the job directory, entries for the aliases in the source and target environment files, and empty secrets. Existing entries and files are never modified; YAML is rewritten with a YAML library, so comments of a rewritten file are not kept.
+`cdb-init` is **cumulative and never overwrites**, like `idb-init`. `--pair` is repeatable (at least one) and takes `SOURCE:TARGET`, or `ENGINE:SOURCE:ENGINE:TARGET` to set the engines of new environment entries (`oracle` or `postgresql`, default `oracle`). For each pair it ensures a step in `job.yml`, a `<SOURCE>.<TARGET>.tables.yml` template and empty hooks in the job directory, entries for the aliases in the source and target environment files, and empty secrets. Aliases are upper-cased and engines lower-cased. Source aliases go to the `--source-environment` file (default: `--environment`) and target aliases to the `--environment` file; the secrets file of each environment gets an empty entry per alias. When pairs give one alias of one environment its engine more than once, a given engine wins over an omitted one and two different engines fail. Nothing is written when any file cannot be read or extended or when two files would land on the same path (the job directory used as `--config-dir` with an environment named `job`), and the master key is created only after the files were written. Existing entries and files are never modified; YAML is rewritten with a YAML library, so comments of a rewritten file are not kept.
 
 ### Local secrets
 
