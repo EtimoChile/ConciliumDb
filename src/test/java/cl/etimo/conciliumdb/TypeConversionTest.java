@@ -125,6 +125,28 @@ class TypeConversionTest {
   }
 
   @Test
+  void numericTextWhoseFractionTheTargetWouldNotReadBackFails() {
+    // Spec: README.md > Type conversions (Text -> Exact number, exact in both directions)
+    // Given / When / Then: the text must have the fraction the target reads back as text
+    assertInexact("1.20", PG_TEXT, pgNumeric(10, 1));
+    assertInexact("1", PG_TEXT, pgNumeric(10, 2));
+    assertInexact("1.0", PG_TEXT, ORA_NUMBER_1);
+    assertInexact("1.50", PG_TEXT, ORA_NUMBER);
+    assertInexact("100.0", PG_TEXT, pgNumeric(5, -2));
+    assertThat(Values.equal(convert("1.2", PG_TEXT, pgNumeric(10, 1)), new BigDecimal("1.2")))
+        .isTrue();
+    assertThat(Values.equal(convert("1.00", PG_TEXT, pgNumeric(10, 2)), BigDecimal.ONE)).isTrue();
+    assertThat(Values.equal(convert("100", PG_TEXT, pgNumeric(5, -2)), new BigDecimal("100")))
+        .isTrue();
+    assertThat(Values.equal(convert("1.5", PG_TEXT, ORA_NUMBER), new BigDecimal("1.5"))).isTrue();
+    // and each accepted text comes back as the same text
+    for (String text : new String[] {"1.2", "-0.5", "100"}) {
+      ColumnType target = text.equals("100") ? pgNumeric(5, -2) : pgNumeric(10, 1);
+      assertThat(convert(convert(text, PG_TEXT, target), target, PG_TEXT)).isEqualTo(text);
+    }
+  }
+
+  @Test
   void numericTextInAnyOtherNotationFails() {
     // Spec: README.md > Type conversions (spaces, +, exponents, grouping, locale separators fail)
     // Given / When / Then

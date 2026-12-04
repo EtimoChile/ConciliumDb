@@ -8,6 +8,7 @@ import cl.etimo.conciliumdb.integration.KeyOrderFixture;
 import java.sql.Connection;
 import java.sql.DriverManager;
 import java.sql.SQLException;
+import java.time.Duration;
 import java.util.List;
 import java.util.Map;
 import org.junit.jupiter.api.AfterAll;
@@ -35,7 +36,10 @@ class OracleKeyOrderTest {
 
   @BeforeAll
   static void start() throws SQLException {
-    database = new OracleContainer("gvenzl/oracle-free:23-slim-faststart");
+    // the database takes about two minutes to open on a modest machine
+    database =
+        new OracleContainer("gvenzl/oracle-free:23-slim-faststart")
+            .withStartupTimeout(Duration.ofMinutes(5));
     database.start();
     connection =
         DriverManager.getConnection(

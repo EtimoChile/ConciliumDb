@@ -281,7 +281,7 @@ Columns of the same family are compared and written directly, under the rules ab
 | Exact number | Binary floating point | only if the double (or float) holds the decimal exactly (`0.5` yes, `0.1` no) |
 | Binary floating point | Exact number | through its shortest decimal form (`0.1`), which must fit the target's precision and scale; `NaN` and the infinities fail |
 | Exact number | Text | plain notation with the source column's declared scale (the value's own when none is declared), no exponent, no grouping: `12345`, `-1234.50` |
-| Text | Exact number | strict parse of that notation (optional `-`, digits without leading zeros, optional `.` and digits); spaces, `+`, exponents, grouping, locale separators, leading zeros (`01`) and a negative zero (`-0`) fail, since they would not come back as the same text |
+| Text | Exact number | strict parse of that notation (optional `-`, digits without leading zeros, optional `.` and digits); spaces, `+`, exponents, grouping, locale separators, leading zeros (`01`), a negative zero (`-0`) and a fraction other than the one the target reads back (as many digits as its declared scale, none for a scale of zero or less, no trailing zeros when the scale floats: `1.20` into `numeric(10,1)` or `1` into `numeric(10,2)`) fail, since they would not come back as the same text |
 | Binary floating point | Text | shortest decimal form that reads back to the same value (`0.1`, `4.9E-324`, `NaN`, `Infinity`) |
 | Text | Binary floating point | strict parse of that form; it must read back to the same text |
 | Date and time | Text | `yyyy-MM-dd` for a date, `yyyy-MM-dd HH:mm:ss` with a fraction without trailing zeros (`2026-11-27 13:45:00.123`) for a timestamp |

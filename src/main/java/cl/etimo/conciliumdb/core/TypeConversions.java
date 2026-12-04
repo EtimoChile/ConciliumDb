@@ -215,6 +215,7 @@ public final class TypeConversions {
         if (number.signum() == 0 && text.startsWith("-")) {
           throw new ValueException("the text is a negative zero, which no number holds");
         }
+        checkFractionReadsBack(text, number, target);
         yield number;
       }
       case FLOATING_POINT -> {
@@ -242,6 +243,33 @@ public final class TypeConversions {
       case DATE_TIME -> parseDateTime(text);
       default -> throw new IllegalStateException("not convertible to " + target.family());
     };
+  }
+
+  /**
+   * The text's fraction must be the one the target's number reads back as text (see {@link
+   * #numberText}): exactly the declared scale's digits, none for a scale of zero or less, and
+   * without trailing zeros when the scale floats (Oracle {@code NUMBER} does not keep them).
+   */
+  private static void checkFractionReadsBack(String text, BigDecimal number, ColumnType target) {
+    int fraction = Math.max(number.scale(), 0);
+    Integer scale = target.scale();
+    if (scale != null) {
+      int expected = Math.max(scale, 0);
+      if (fraction != expected) {
+        throw new ValueException(
+            "the text has "
+                + fraction
+                + " decimal places where the target's scale "
+                + scale
+                + " would read back "
+                + expected
+                + ", so it would not come back as the same text");
+      }
+    } else if (fraction > 0 && text.endsWith("0")) {
+      throw new ValueException(
+          "the text's fraction ends in zero, which the target would not keep, so it would not"
+              + " come back as the same text");
+    }
   }
 
   private static LocalDateTime parseDateTime(String text) {

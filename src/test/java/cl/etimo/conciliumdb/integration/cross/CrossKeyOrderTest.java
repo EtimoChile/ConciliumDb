@@ -10,6 +10,7 @@ import cl.etimo.conciliumdb.integration.KeyOrderFixture;
 import java.sql.Connection;
 import java.sql.DriverManager;
 import java.sql.SQLException;
+import java.time.Duration;
 import java.util.List;
 import java.util.Map;
 import org.junit.jupiter.api.AfterAll;
@@ -48,7 +49,10 @@ class CrossKeyOrderTest {
 
   @BeforeAll
   static void start() throws SQLException {
-    oracle = new OracleContainer("gvenzl/oracle-free:23-slim-faststart");
+    // the database takes about two minutes to open on a modest machine
+    oracle =
+        new OracleContainer("gvenzl/oracle-free:23-slim-faststart")
+            .withStartupTimeout(Duration.ofMinutes(5));
     postgresql = new PostgreSQLContainer("postgres:17-alpine");
     oracle.start();
     postgresql.start();
