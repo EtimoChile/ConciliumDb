@@ -10,6 +10,7 @@ import java.sql.Connection;
 import java.sql.PreparedStatement;
 import java.sql.ResultSet;
 import java.sql.SQLException;
+import java.sql.Types;
 import java.time.Instant;
 import java.time.LocalDate;
 import java.time.LocalDateTime;
@@ -120,8 +121,22 @@ public interface DatabaseEngine {
     switch (type.family()) {
       case TEXT -> {
         String text = (String) value;
+        // national types (Oracle NCHAR, NVARCHAR2, NCLOB) bind as such, so the value is not
+        // converted through the database character set first
+        boolean national =
+            switch (type.sqlType()) {
+              case Types.NCHAR, Types.NVARCHAR, Types.LONGNVARCHAR, Types.NCLOB -> true;
+              default -> false;
+            };
         if (type.lob()) {
-          statement.setCharacterStream(index, new StringReader(text), text.length());
+          StringReader reader = new StringReader(text);
+          if (national) {
+            statement.setNCharacterStream(index, reader, text.length());
+          } else {
+            statement.setCharacterStream(index, reader, text.length());
+          }
+        } else if (national) {
+          statement.setNString(index, text);
         } else {
           statement.setString(index, text);
         }

@@ -311,6 +311,25 @@ class OracleEngineTest {
   }
 
   @Test
+  void nationalCharacterColumnsAreBoundWithNationalCharacterSetters() throws SQLException {
+    // Spec: README.md > Type conversions (NCHAR, NVARCHAR2 and NCLOB keep the national repertoire)
+    // Given
+    PreparedStatement statement = mock(PreparedStatement.class);
+    // When
+    engine.bind(statement, 1, "ñ€", ora("NVARCHAR2"));
+    engine.bind(statement, 2, "ñ€", ora("NCHAR"));
+    engine.bind(statement, 3, "ñ€", ora("NCLOB"));
+    engine.bind(statement, 4, "ñ€", ora("VARCHAR2"));
+    engine.bind(statement, 5, "ñ€", ora("CLOB"));
+    // Then
+    verify(statement).setNString(1, "ñ€");
+    verify(statement).setNString(2, "ñ€");
+    verify(statement).setNCharacterStream(eq(3), any(Reader.class), eq(2L));
+    verify(statement).setString(4, "ñ€");
+    verify(statement).setCharacterStream(eq(5), any(Reader.class), eq(2));
+  }
+
+  @Test
   void intervalsAreReadAndWrittenAsTheirText() {
     // Spec: README.md > Type conversions (engine-specific types within one engine)
     // Given
