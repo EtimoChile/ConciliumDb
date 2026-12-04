@@ -15,7 +15,8 @@ import java.util.Locale;
  * @param lob whether the column is a LOB ({@code CLOB}, {@code NCLOB}, {@code BLOB})
  * @param fixedLength text blank-padded to its length ({@code CHAR}): trailing blanks are not
  *     significant
- * @param emptyIsNull whether an empty text or binary value is stored as {@code NULL} (Oracle)
+ * @param emptyIsNull whether an empty text or binary value is stored as {@code NULL} (Oracle,
+ *     except its LOBs)
  * @param characterSet the engine's name of the character set text is stored in, or {@code null}
  * @param repertoire the Java charset whose characters the column can store, or {@code null} when it
  *     stores every Unicode character or rejects the ones it cannot store on its own

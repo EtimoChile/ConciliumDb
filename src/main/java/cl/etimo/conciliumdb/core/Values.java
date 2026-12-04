@@ -84,7 +84,13 @@ public final class Values {
               + type.characterSet()
               + " cannot store (it would be replaced)");
     }
-    return type.fixedLength() ? withoutTrailingBlanks(text) : text;
+    if (!type.fixedLength()) {
+      return text;
+    }
+    String trimmed = withoutTrailingBlanks(text);
+    // an all-blank value keeps one blank where an empty text would be stored as NULL (Oracle
+    // CHAR), so that it is still written as the non-null, blank-padded value it is
+    return trimmed.isEmpty() && type.emptyIsNull() ? " " : trimmed;
   }
 
   /** Text without its trailing U+0020 blanks; a trailing tab or line break stays significant. */
@@ -97,7 +103,12 @@ public final class Values {
   }
 
   private static BigDecimal storedNumber(BigDecimal number, ColumnType type) {
-    BigDecimal value = number.signum() == 0 ? BigDecimal.ZERO : number.stripTrailingZeros();
+    if (number.signum() == 0) {
+      // every exact column holds zero, whatever its precision and scale (NUMBER(2,2),
+      // numeric(5,-2))
+      return BigDecimal.ZERO;
+    }
+    BigDecimal value = number.stripTrailingZeros();
     Integer scale = type.scale();
     if (scale != null && value.scale() > scale) {
       throw new ValueException(

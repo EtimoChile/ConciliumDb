@@ -131,7 +131,8 @@ public final class OracleEngine implements DatabaseEngine {
             ColumnType.of("oracle", dataType, TypeFamily.TEXT, textSqlType(dataType))
                 .withLob(dataType.endsWith("LOB"))
                 .withFixedLength(dataType.endsWith("CHAR"))
-                .withEmptyIsNull(true);
+                // an empty CLOB is not NULL, unlike an empty VARCHAR2
+                .withEmptyIsNull(!dataType.endsWith("LOB"));
         if (UNICODE.contains(set)) {
           type = type.withCharacterSet(set, null);
         } else if (CHARSETS.containsKey(set)) {
@@ -174,7 +175,8 @@ public final class OracleEngine implements DatabaseEngine {
                       TypeFamily.BINARY,
                       dataType.equals("RAW") ? Types.VARBINARY : Types.BLOB)
                   .withLob(dataType.equals("BLOB"))
-                  .withEmptyIsNull(true);
+                  // an empty BLOB is not NULL, unlike an empty RAW
+                  .withEmptyIsNull(dataType.equals("RAW"));
       case "BOOLEAN" -> type = ColumnType.of("oracle", dataType, TypeFamily.BOOLEAN, Types.BOOLEAN);
       default -> {
         Matcher timestamp = TIMESTAMP.matcher(dataType);
@@ -292,11 +294,21 @@ public final class OracleEngine implements DatabaseEngine {
 
   /**
    * {@code BINARY_FLOAT} and {@code BINARY_DOUBLE} are bound as themselves: bound as a plain
-   * number, the driver would send a {@code NUMBER}, which has no {@code NaN}.
+   * number, the driver would send a {@code NUMBER}, which has no {@code NaN}. An empty LOB is bound
+   * as an empty LOB locator: bound as an empty stream, Oracle would store {@code NULL}.
    */
   @Override
   public void bind(PreparedStatement statement, int index, Object value, ColumnType type)
       throws SQLException {
+    if (type.lob() && isEmpty(value)) {
+      Connection connection = statement.getConnection();
+      switch (type.sqlType()) {
+        case Types.CLOB -> statement.setClob(index, connection.createClob());
+        case Types.NCLOB -> statement.setNClob(index, connection.createNClob());
+        default -> statement.setBlob(index, connection.createBlob());
+      }
+      return;
+    }
     if (type.family() == TypeFamily.FLOATING_POINT && value != null) {
       double number = (Double) value;
       statement.setObject(
@@ -304,6 +316,12 @@ public final class OracleEngine implements DatabaseEngine {
       return;
     }
     DatabaseEngine.super.bind(statement, index, value, type);
+  }
+
+  private static boolean isEmpty(Object value) {
+    return value instanceof String text
+        ? text.isEmpty()
+        : value instanceof byte[] bytes && bytes.length == 0;
   }
 
   @Override

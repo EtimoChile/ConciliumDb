@@ -22,12 +22,16 @@ import cl.etimo.conciliumdb.db.TableDescription;
 import cl.etimo.conciliumdb.db.oracle.OracleEngine;
 import java.io.Reader;
 import java.math.BigDecimal;
+import java.sql.Blob;
+import java.sql.Clob;
 import java.sql.Connection;
 import java.sql.DatabaseMetaData;
+import java.sql.NClob;
 import java.sql.PreparedStatement;
 import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.sql.Statement;
+import java.sql.Types;
 import java.time.Instant;
 import java.time.LocalDateTime;
 import java.util.List;
@@ -279,6 +283,31 @@ class OracleEngineTest {
     verify(statement).setCharacterStream(eq(1), any(Reader.class), eq(4));
     verify(statement).setBigDecimal(2, new BigDecimal("1.5"));
     verify(statement).setObject(3, LocalDateTime.of(2026, 1, 1, 0, 0));
+  }
+
+  @Test
+  void anEmptyLobIsBoundAsAnEmptyLobLocatorNotAsNull() throws SQLException {
+    // Spec: README.md > Comparing values (an empty Oracle LOB is not NULL)
+    // Given
+    PreparedStatement statement = mock(PreparedStatement.class);
+    Connection connection = mock(Connection.class);
+    when(statement.getConnection()).thenReturn(connection);
+    Clob clob = mock(Clob.class);
+    NClob nclob = mock(NClob.class);
+    Blob blob = mock(Blob.class);
+    when(connection.createClob()).thenReturn(clob);
+    when(connection.createNClob()).thenReturn(nclob);
+    when(connection.createBlob()).thenReturn(blob);
+    // When
+    engine.bind(statement, 1, "", ora("CLOB"));
+    engine.bind(statement, 2, "", ora("NCLOB"));
+    engine.bind(statement, 3, new byte[0], ora("BLOB"));
+    engine.bind(statement, 4, null, ora("BLOB"));
+    // Then
+    verify(statement).setClob(1, clob);
+    verify(statement).setNClob(2, nclob);
+    verify(statement).setBlob(3, blob);
+    verify(statement).setNull(4, Types.BLOB);
   }
 
   @Test

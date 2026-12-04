@@ -58,6 +58,54 @@ class ValueComparisonTest {
   }
 
   @Test
+  void anAllBlankValueIntoOracleCharStaysANonNullBlank() {
+    // Spec: README.md > Comparing values (CHAR padding; only '' is NULL on Oracle)
+    // Given an all-blank source value and the same value read back blank-padded
+    // When
+    Object written = toTarget("  ", PG_TEXT, ora("CHAR"));
+    Object readBack = Values.stored("     ", ora("CHAR"));
+    // Then it is written as a blank, never as '' (which Oracle would store as NULL)
+    assertThat(written).isEqualTo(" ");
+    assertThat(Values.equal(written, readBack)).isTrue();
+    assertThat(toTarget("", PG_TEXT, ora("CHAR"))).isNull();
+    // PostgreSQL char(n) stores '' as blanks too, and they compare equal
+    assertThat(
+            Values.equal(
+                toTarget("", ORA_VARCHAR, pg("bpchar")), Values.stored("   ", pg("bpchar"))))
+        .isTrue();
+  }
+
+  @Test
+  void anEmptyLobIntoOracleStaysEmptyAndIsNotNull() {
+    // Spec: README.md > Comparing values (an empty Oracle LOB is not NULL)
+    // Given / When / Then
+    assertThat(toTarget("", PG_TEXT, ora("CLOB"))).isEqualTo("");
+    assertThat(toTarget("", PG_TEXT, ora("NCLOB"))).isEqualTo("");
+    assertThat(toTarget(new byte[0], pg("bytea"), ora("BLOB"))).isEqualTo(new byte[0]);
+    assertThat(Values.equal(toTarget("", PG_TEXT, ora("CLOB")), null)).isFalse();
+  }
+
+  @Test
+  void zeroFitsEveryExactColumnWhateverItsPrecisionAndScale() {
+    // Spec: README.md > Comparing values (a value read from the column itself always passes)
+    // Given columns whose precision equals their scale, or whose scale is negative
+    ColumnType fractionOnly = ora("NUMBER", 2, 2);
+    ColumnType hundreds = pgNumeric(5, -2);
+    // When / Then
+    assertThat(
+            Values.equal(
+                toTarget(new BigDecimal("0.00"), pg("numeric"), fractionOnly), BigDecimal.ZERO))
+        .isTrue();
+    assertThat(Values.stored(new BigDecimal("0.00"), fractionOnly)).isEqualTo(BigDecimal.ZERO);
+    assertThat(Values.stored(BigDecimal.ZERO, hundreds)).isEqualTo(BigDecimal.ZERO);
+    assertThat(Values.stored(new BigDecimal("-0.0"), pgNumeric(2, 2))).isEqualTo(BigDecimal.ZERO);
+    // the checks still apply to other values
+    assertAltered(new BigDecimal("1"), pg("numeric"), fractionOnly);
+    assertAltered(new BigDecimal("150"), ora("NUMBER"), hundreds);
+    assertThat(Values.stored(new BigDecimal("1200"), hundreds)).isNotNull();
+  }
+
+  @Test
   void aCharacterTheTargetCharacterSetCannotHoldFails() {
     // Spec: README.md > Comparing values (character replacement is an alteration)
     // Given an Oracle VARCHAR2 in WE8MSWIN1252
