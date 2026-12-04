@@ -1,9 +1,11 @@
 package cl.etimo.conciliumdb.db;
 
 import cl.etimo.conciliumdb.core.ConciliumDbException;
+import cl.etimo.conciliumdb.db.oracle.OracleEngine;
+import cl.etimo.conciliumdb.db.postgresql.PostgresqlEngine;
 import java.util.List;
 
-/** Names of the supported engines. The engine contract behind each name comes with PEND-003. */
+/** Names of the supported engines and their engine contracts. */
 public final class Engines {
 
   /** Supported engine names, as written in the environment configuration. */
@@ -18,5 +20,14 @@ public final class Engines {
           "Unsupported engine '" + name + "'. Supported: " + NAMES + ".");
     }
     return name;
+  }
+
+  /** The engine contract of a supported engine. */
+  public static DatabaseEngine engine(String name) {
+    return switch (requireSupported(name)) {
+      case "oracle" -> new OracleEngine();
+      case "postgresql" -> new PostgresqlEngine();
+      default -> throw new IllegalStateException(name);
+    };
   }
 }
