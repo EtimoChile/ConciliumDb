@@ -20,6 +20,9 @@ import java.util.Locale;
  * @param characterSet the engine's name of the character set text is stored in, or {@code null}
  * @param repertoire the Java charset whose characters the column can store, or {@code null} when it
  *     stores every Unicode character or rejects the ones it cannot store on its own
+ * @param maxLength variable-length text: the most characters (code points) it holds, checked
+ *     because the engine would drop the excess trailing blanks silently (PostgreSQL {@code
+ *     varchar(n)}); {@code 0} when it holds any length or rejects a longer value on its own
  * @param digits exact number: the declared precision when {@link #scale} is set, otherwise the most
  *     significant digits it keeps; {@code 0} for no limit
  * @param scale exact number: the declared scale, or {@code null} when the scale floats
@@ -37,6 +40,7 @@ public record ColumnType(
     boolean emptyIsNull,
     String characterSet,
     Charset repertoire,
+    int maxLength,
     int digits,
     Integer scale,
     boolean single,
@@ -46,7 +50,7 @@ public record ColumnType(
   /** A type of {@code family} with no storage limits; refine it with the {@code with} methods. */
   public static ColumnType of(String engine, String typeName, TypeFamily family, int sqlType) {
     return new ColumnType(
-        engine, typeName, family, sqlType, false, false, false, null, null, 0, null, false, 9,
+        engine, typeName, family, sqlType, false, false, false, null, null, 0, 0, null, false, 9,
         false);
   }
 
@@ -61,6 +65,7 @@ public record ColumnType(
         emptyIsNull,
         characterSet,
         repertoire,
+        maxLength,
         digits,
         scale,
         single,
@@ -79,6 +84,7 @@ public record ColumnType(
         emptyIsNull,
         characterSet,
         repertoire,
+        maxLength,
         digits,
         scale,
         single,
@@ -97,6 +103,7 @@ public record ColumnType(
         value,
         characterSet,
         repertoire,
+        maxLength,
         digits,
         scale,
         single,
@@ -116,6 +123,27 @@ public record ColumnType(
         emptyIsNull,
         name,
         charset,
+        maxLength,
+        digits,
+        scale,
+        single,
+        fractionDigits,
+        dateOnly);
+  }
+
+  /** See {@link #maxLength}. */
+  public ColumnType withMaxLength(int value) {
+    return new ColumnType(
+        engine,
+        typeName,
+        family,
+        sqlType,
+        lob,
+        fixedLength,
+        emptyIsNull,
+        characterSet,
+        repertoire,
+        value,
         digits,
         scale,
         single,
@@ -135,6 +163,7 @@ public record ColumnType(
         emptyIsNull,
         characterSet,
         repertoire,
+        maxLength,
         digits,
         scale,
         single,
@@ -153,6 +182,7 @@ public record ColumnType(
         emptyIsNull,
         characterSet,
         repertoire,
+        maxLength,
         digits,
         scale,
         value,
@@ -172,6 +202,7 @@ public record ColumnType(
         emptyIsNull,
         characterSet,
         repertoire,
+        maxLength,
         digits,
         scale,
         single,

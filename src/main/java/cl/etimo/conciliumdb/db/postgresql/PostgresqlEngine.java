@@ -98,6 +98,9 @@ public final class PostgresqlEngine implements DatabaseEngine {
                       TypeFamily.TEXT,
                       baseType.equals("bpchar") ? Types.CHAR : Types.VARCHAR)
                   .withFixedLength(baseType.equals("bpchar"))
+                  // varchar(n) drops the trailing blanks beyond n silently (excess characters
+                  // other than blanks are rejected); the modifier is n + 4
+                  .withMaxLength(baseType.equals("varchar") && modifier > 4 ? modifier - 4 : 0)
                   .withCharacterSet(encoding, null);
           case "int2", "int4", "int8" ->
               // an out-of-range value is rejected by PostgreSQL itself; a fraction would be rounded

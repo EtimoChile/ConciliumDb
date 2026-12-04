@@ -5,6 +5,7 @@ import static cl.etimo.conciliumdb.Columns.oracleIn;
 import static cl.etimo.conciliumdb.Columns.pg;
 import static cl.etimo.conciliumdb.Columns.pgNumeric;
 import static cl.etimo.conciliumdb.Columns.pgTimestamp;
+import static cl.etimo.conciliumdb.Columns.postgresql;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
@@ -55,6 +56,21 @@ class ValueComparisonTest {
     assertThat(toTarget("ab\t", ORA_VARCHAR, pg("bpchar"))).isEqualTo("ab\t");
     // a variable-length column keeps its blanks
     assertThat(toTarget("ab  ", ORA_VARCHAR, PG_TEXT)).isEqualTo("ab  ");
+  }
+
+  @Test
+  void textLongerThanAPostgresqlVarcharFailsInsteadOfLosingItsTrailingBlanks() {
+    // Spec: README.md > Comparing values (PostgreSQL varchar(n) would drop the excess blanks)
+    // Given a varchar(2) target
+    ColumnType varchar2 = postgresql("character varying(2)", "varchar", 2 + 4).type();
+    // When / Then: 'ab ' would be stored as 'ab', so it fails; two code points fit
+    assertAltered("ab ", ORA_VARCHAR, varchar2);
+    assertThat(toTarget("a ", ORA_VARCHAR, varchar2)).isEqualTo("a ");
+    assertThat(toTarget("😀é", ORA_VARCHAR, varchar2)).isEqualTo("😀é");
+    // varchar without a length and char(n) have no such check
+    assertThat(toTarget("ab   ", ORA_VARCHAR, pg("varchar"))).isEqualTo("ab   ");
+    assertThat(toTarget("ab   ", ORA_VARCHAR, postgresql("character(2)", "bpchar", 2 + 4).type()))
+        .isEqualTo("ab");
   }
 
   @Test

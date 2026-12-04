@@ -85,6 +85,12 @@ public final class Values {
               + " cannot store (it would be replaced)");
     }
     if (!type.fixedLength()) {
+      if (type.maxLength() > 0 && text.codePointCount(0, text.length()) > type.maxLength()) {
+        throw new ValueException(
+            "the text is longer than the "
+                + type.maxLength()
+                + " characters of the target (its trailing blanks would be dropped)");
+      }
       return text;
     }
     String trimmed = withoutTrailingBlanks(text);
