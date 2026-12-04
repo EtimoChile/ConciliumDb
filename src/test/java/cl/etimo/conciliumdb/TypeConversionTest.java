@@ -226,6 +226,30 @@ class TypeConversionTest {
   }
 
   @Test
+  void temporalTextThatWouldNotComeBackAsTheSameTextFails() {
+    // Spec: README.md > Type conversions (exact in both directions)
+    // Given / When / Then: a time of day into a date, a fraction with trailing zeros
+    assertInexact("2026-11-27 00:00:00", PG_TEXT, PG_DATE);
+    assertInexact("2026-11-27 13:45:00.1200", PG_TEXT, pgTimestamp("timestamp", 6));
+    assertInexact("2026-11-27 13:45:00.0", PG_TEXT, ORA_TIMESTAMP);
+    assertInexact("2026-11-27T13:45:00.10", PG_TEXT, ORA_TIMESTAMP);
+    assertThat(convert("2026-11-27 13:45:00.12", PG_TEXT, pgTimestamp("timestamp", 6)))
+        .isEqualTo(LocalDateTime.of(2026, 11, 27, 13, 45, 0, 120_000_000));
+  }
+
+  @Test
+  void aNumberWhoseFloatingPointComesBackAsAnotherNumberFails() {
+    // Spec: README.md > Type conversions (Exact number -> Binary floating point, both ways)
+    // Given 2^60: exact in a double, but its shortest decimal form reads back as another number
+    BigDecimal twoToThe60 = new BigDecimal("1152921504606846976");
+    // When / Then
+    assertInexact(twoToThe60, pg("int8"), PG_FLOAT8);
+    assertInexact(new BigDecimal("16777217"), pg("int8"), PG_FLOAT4);
+    assertThat(convert(new BigDecimal("1024"), pg("int8"), PG_FLOAT8)).isEqualTo(1024.0);
+    assertThat(convert(new BigDecimal("0.5"), ORA_NUMBER, PG_FLOAT4)).isEqualTo(0.5);
+  }
+
+  @Test
   void dateTextInAnyOtherFormOrNotARealDateFails() {
     // Spec: README.md > Type conversions (anything else fails)
     // Given / When / Then

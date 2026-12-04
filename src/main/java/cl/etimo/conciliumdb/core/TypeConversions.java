@@ -112,8 +112,9 @@ public final class TypeConversions {
   }
 
   /**
-   * Converts a non-null value between two families of the matrix; the target's storage rules are
-   * applied afterwards by {@link Values#toTarget}.
+   * Converts a non-null value between two families of the matrix; the target's storage rules, and
+   * the check that the stored result converts back to the original value, are applied afterwards by
+   * {@link Values#toTarget}.
    *
    * @throws ValueException when the value cannot be converted exactly
    * @throws ConciliumDbException when the pair is not convertible (validation should have refused
@@ -141,6 +142,22 @@ public final class TypeConversions {
       case TEXT -> fromText((String) value, target);
       default -> throw new IllegalStateException("not convertible: " + from + " to " + to);
     };
+  }
+
+  /**
+   * Converts a value stored by {@code from}, the target of a conversion, back to the family of
+   * {@code to}, its source, to check that the conversion is exact both ways ({@link
+   * Values#toTarget}). As {@link #convert}, except that a number goes back to binary floating point
+   * as the nearest double (or float): it came from one through its shortest decimal form.
+   *
+   * @throws ValueException when the value has no way back
+   */
+  static Object convertBack(Object value, ColumnType from, ColumnType to) {
+    if (from.family() == TypeFamily.EXACT_NUMBER && to.family() == TypeFamily.FLOATING_POINT) {
+      BigDecimal number = (BigDecimal) value;
+      return to.single() ? (double) number.floatValue() : number.doubleValue();
+    }
+    return convert(value, from, to);
   }
 
   private static Object fromNumber(BigDecimal number, ColumnType source, ColumnType target) {
@@ -215,7 +232,6 @@ public final class TypeConversions {
         if (number.signum() == 0 && text.startsWith("-")) {
           throw new ValueException("the text is a negative zero, which no number holds");
         }
-        checkFractionReadsBack(text, number, target);
         yield number;
       }
       case FLOATING_POINT -> {
@@ -245,40 +261,12 @@ public final class TypeConversions {
     };
   }
 
-  /**
-   * The text's fraction must be the one the target's number reads back as text (see {@link
-   * #numberText}): exactly the declared scale's digits, none for a scale of zero or less, and
-   * without trailing zeros when the scale floats (Oracle {@code NUMBER} does not keep them).
-   */
-  private static void checkFractionReadsBack(String text, BigDecimal number, ColumnType target) {
-    int fraction = Math.max(number.scale(), 0);
-    Integer scale = target.scale();
-    if (scale != null) {
-      int expected = Math.max(scale, 0);
-      if (fraction != expected) {
-        throw new ValueException(
-            "the text has "
-                + fraction
-                + " decimal places where the target's scale "
-                + scale
-                + " would read back "
-                + expected
-                + ", so it would not come back as the same text");
-      }
-    } else if (fraction > 0 && text.endsWith("0")) {
-      throw new ValueException(
-          "the text's fraction ends in zero, which the target would not keep, so it would not"
-              + " come back as the same text");
-    }
-  }
-
   private static LocalDateTime parseDateTime(String text) {
     try {
       if (text.length() == 10) {
         return LocalDate.parse(text, DATE).atTime(LocalTime.MIDNIGHT);
       }
-      String spaced = text.length() > 10 && text.charAt(10) == 'T' ? spacedAt10(text) : text;
-      return LocalDateTime.parse(spaced, TIMESTAMP);
+      return LocalDateTime.parse(withoutIsoT(text), TIMESTAMP);
     } catch (DateTimeParseException e) {
       throw new ValueException(
           "the text is not a date ('yyyy-MM-dd') or a timestamp ('yyyy-MM-dd HH:mm:ss[.f]', also"
@@ -286,7 +274,13 @@ public final class TypeConversions {
     }
   }
 
-  private static String spacedAt10(String text) {
-    return text.substring(0, 10) + ' ' + text.substring(11);
+  /**
+   * {@code text} with the ISO {@code T} between a date and its time replaced by the blank the
+   * timestamp text has; any other text unchanged.
+   */
+  static String withoutIsoT(String text) {
+    return text.length() > 10 && text.charAt(10) == 'T'
+        ? text.substring(0, 10) + ' ' + text.substring(11)
+        : text;
   }
 }

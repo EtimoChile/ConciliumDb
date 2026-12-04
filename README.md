@@ -285,7 +285,7 @@ Columns of the same family are compared and written directly, under the rules ab
 | Binary floating point | Text | shortest decimal form that reads back to the same value (`0.1`, `4.9E-324`, `NaN`, `Infinity`) |
 | Text | Binary floating point | strict parse of that form; it must read back to the same text |
 | Date and time | Text | `yyyy-MM-dd` for a date, `yyyy-MM-dd HH:mm:ss` with a fraction without trailing zeros (`2026-11-27 13:45:00.123`) for a timestamp |
-| Text | Date and time | strict parse of those forms, also with an ISO `T`; anything else fails |
+| Text | Date and time | strict parse of those forms (with the date's form for a date column and no trailing zeros in the fraction, so that it comes back as the same text), also with an ISO `T` in place of the blank; anything else fails |
 | Date | Timestamp | at midnight |
 | Timestamp | Date | only if the time of day is zero; Oracle `DATE` holds a time of day, so it is a timestamp to PostgreSQL `timestamp` and a date only to PostgreSQL `date` under this rule |
 

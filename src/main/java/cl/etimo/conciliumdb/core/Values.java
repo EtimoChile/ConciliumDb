@@ -27,9 +27,29 @@ public final class Values {
     if (value == null) {
       return null;
     }
-    Object converted =
-        source.family() == target.family() ? value : TypeConversions.convert(value, source, target);
-    return stored(converted, target);
+    if (source.family() == target.family()) {
+      return stored(value, target);
+    }
+    Object result = stored(TypeConversions.convert(value, source, target), target);
+    // exact both ways: the stored result, converted back, gives the original value
+    Object back;
+    try {
+      back = result == null ? null : TypeConversions.convertBack(result, target, source);
+    } catch (ValueException e) {
+      back = null;
+    }
+    // the ISO T of a timestamp text is the documented alias of its blank (README.md > Type
+    // conversions; see PEND-008)
+    Object original =
+        source.family() == TypeFamily.TEXT && target.family() == TypeFamily.DATE_TIME
+            ? TypeConversions.withoutIsoT((String) value)
+            : value;
+    if (!equal(original, back)) {
+      throw new ValueException(
+          "the converted value does not convert back to the original value, so the conversion is"
+              + " not exact");
+    }
+    return result;
   }
 
   /**
