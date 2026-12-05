@@ -13,17 +13,19 @@ import java.util.Optional;
 import java.util.regex.Pattern;
 
 /**
- * Automatic conversions between type families (README.md > "Type conversions", DEC-016), accepted
- * only when exact both ways: converting the result back gives the original value. Conversions never
- * depend on the locale, the time zone or session settings.
+ * Automatic conversions between type families (README.md > "Type conversions", DEC-020): one way,
+ * into the target's standard form, accepted only when the value is kept (no rounding, no
+ * truncation, no lost digit); a text that is not a value of the target's family fails. Conversions
+ * never depend on the locale, the time zone or session settings.
  */
 public final class TypeConversions {
 
   /**
-   * A plain decimal numeral that reads back the same: optional {@code -}, digits without leading
-   * zeros, optional {@code .} and digits. Trailing zeros of the fraction do not change the value.
+   * A decimal numeral in ASCII digits: optional sign, digits with an optional {@code .} (digits on
+   * at least one side of it), optional exponent. No blanks, no grouping, no locale.
    */
-  private static final Pattern PLAIN_NUMBER = Pattern.compile("-?(0|[1-9][0-9]*)(\\.[0-9]+)?");
+  private static final Pattern NUMBER =
+      Pattern.compile("[+-]?([0-9]+(\\.[0-9]*)?|\\.[0-9]+)([eE][+-]?[0-9]+)?");
 
   private static final DateTimeFormatter DATE =
       DateTimeFormatter.ofPattern("uuuu-MM-dd").withResolverStyle(ResolverStyle.STRICT);
@@ -112,11 +114,10 @@ public final class TypeConversions {
   }
 
   /**
-   * Converts a non-null value between two families of the matrix; the target's storage rules, and
-   * the check that the stored result converts back to the original value, are applied afterwards by
-   * {@link Values#toTarget}.
+   * Converts a non-null value between two families of the matrix; the target's storage rules are
+   * applied afterwards by {@link Values#toTarget}.
    *
-   * @throws ValueException when the value cannot be converted exactly
+   * @throws ValueException when the value has no exact value in the target's family
    * @throws ConciliumDbException when the pair is not convertible (validation should have refused
    *     it)
    */
@@ -144,22 +145,6 @@ public final class TypeConversions {
     };
   }
 
-  /**
-   * Converts a value stored by {@code from}, the target of a conversion, back to the family of
-   * {@code to}, its source, to check that the conversion is exact both ways ({@link
-   * Values#toTarget}). As {@link #convert}, except that a number goes back to binary floating point
-   * as the nearest double (or float): it came from one through its shortest decimal form.
-   *
-   * @throws ValueException when the value has no way back
-   */
-  static Object convertBack(Object value, ColumnType from, ColumnType to) {
-    if (from.family() == TypeFamily.EXACT_NUMBER && to.family() == TypeFamily.FLOATING_POINT) {
-      BigDecimal number = (BigDecimal) value;
-      return to.single() ? (double) number.floatValue() : number.doubleValue();
-    }
-    return convert(value, from, to);
-  }
-
   private static Object fromNumber(BigDecimal number, ColumnType source, ColumnType target) {
     return switch (target.family()) {
       case BOOLEAN -> {
@@ -183,7 +168,10 @@ public final class TypeConversions {
     };
   }
 
-  /** Plain notation with the scale as stored: no exponent, no grouping. */
+  /**
+   * Plain notation with the declared scale of the source column ({@code NUMBER(10,2)} 1.5 is {@code
+   * 1.50}): no exponent, no grouping.
+   */
   static String numberText(BigDecimal number, ColumnType type) {
     BigDecimal value = number;
     Integer scale = type.scale();
@@ -220,45 +208,60 @@ public final class TypeConversions {
     return TIMESTAMP_TEXT.format(value);
   }
 
-  private static Object fromText(String text, ColumnType target) {
-    return switch (target.family()) {
-      case EXACT_NUMBER -> {
-        if (!PLAIN_NUMBER.matcher(text).matches()) {
-          throw new ValueException(
-              "the text is not a plain decimal number (optional '-', digits without leading"
-                  + " zeros, optional '.' and digits)");
-        }
-        BigDecimal number = new BigDecimal(text);
-        if (number.signum() == 0 && text.startsWith("-")) {
-          throw new ValueException("the text is a negative zero, which no number holds");
-        }
-        yield number;
-      }
-      case FLOATING_POINT -> {
-        String back;
-        double parsed;
-        try {
-          if (target.single()) {
-            float f = Float.parseFloat(text);
-            back = Float.toString(f);
-            parsed = f;
-          } else {
-            parsed = Double.parseDouble(text);
-            back = Double.toString(parsed);
-          }
-        } catch (NumberFormatException e) {
-          throw new ValueException("the text is not a binary floating-point number");
-        }
-        if (!back.equals(text)) {
-          throw new ValueException(
-              "the text is not the shortest decimal form of a binary floating-point number, so it"
-                  + " would not read back the same");
-        }
-        yield parsed;
-      }
+  /**
+   * The value of the family of {@code type} that {@code text} writes, read as {@code type} reads
+   * it: a number in any plain or exponent notation, a binary floating-point number whose shortest
+   * decimal form has the text's value, a date or a timestamp in ISO form (blank or {@code T}).
+   *
+   * @throws ValueException when the text is not such a value, or the type would lose part of it
+   */
+  static Object fromText(String text, ColumnType type) {
+    return switch (type.family()) {
+      case EXACT_NUMBER -> decimal(text);
+      case FLOATING_POINT -> floatingPoint(text, type.single());
       case DATE_TIME -> parseDateTime(text);
-      default -> throw new IllegalStateException("not convertible to " + target.family());
+      default -> throw new IllegalStateException("not convertible to " + type.family());
     };
+  }
+
+  private static BigDecimal decimal(String text) {
+    if (!NUMBER.matcher(text).matches()) {
+      throw new ValueException(
+          "the text is not a decimal number (optional sign, digits with an optional '.', optional"
+              + " exponent; no blanks or grouping)");
+    }
+    try {
+      return new BigDecimal(text);
+    } catch (NumberFormatException e) {
+      throw new ValueException("the text's exponent is out of range");
+    }
+  }
+
+  private static double floatingPoint(String text, boolean single) {
+    switch (text) {
+      case "NaN" -> {
+        return Double.NaN;
+      }
+      case "Infinity" -> {
+        return Double.POSITIVE_INFINITY;
+      }
+      case "-Infinity" -> {
+        return Double.NEGATIVE_INFINITY;
+      }
+      default -> {}
+    }
+    BigDecimal number = decimal(text);
+    double parsed = single ? Float.parseFloat(text) : Double.parseDouble(text);
+    if (Double.isInfinite(parsed)) {
+      throw new ValueException("the number is beyond the range of the target's floating point");
+    }
+    String shortest = single ? Float.toString((float) parsed) : Double.toString(parsed);
+    if (new BigDecimal(shortest).compareTo(number) != 0) {
+      throw new ValueException(
+          "the number has more digits than the target's binary floating point keeps (it would be"
+              + " rounded)");
+    }
+    return parsed;
   }
 
   private static LocalDateTime parseDateTime(String text) {
@@ -274,11 +277,8 @@ public final class TypeConversions {
     }
   }
 
-  /**
-   * {@code text} with the ISO {@code T} between a date and its time replaced by the blank the
-   * timestamp text has; any other text unchanged.
-   */
-  static String withoutIsoT(String text) {
+  /** {@code text} with the ISO {@code T} between a date and its time replaced by a blank. */
+  private static String withoutIsoT(String text) {
     return text.length() > 10 && text.charAt(10) == 'T'
         ? text.substring(0, 10) + ' ' + text.substring(11)
         : text;

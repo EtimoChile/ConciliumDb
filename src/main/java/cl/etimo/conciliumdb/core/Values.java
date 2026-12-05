@@ -18,10 +18,11 @@ public final class Values {
 
   /**
    * The source value {@code value}, read from a column of type {@code source}, as a column of type
-   * {@code target} would store it: converted first when the families differ (DEC-016), then held to
-   * the target's storage rules ({@link #stored}).
+   * {@code target} would store it: converted first, one way, into the target's standard form when
+   * the families differ (DEC-020), then held to the target's storage rules ({@link #stored}).
    *
-   * @throws ValueException when the target would alter the value or the conversion is not exact
+   * @throws ValueException when the value is not a value of the target's family (a text that is not
+   *     a number, into a number) or the target would alter it
    */
   public static Object toTarget(Object value, ColumnType source, ColumnType target) {
     if (value == null) {
@@ -30,26 +31,37 @@ public final class Values {
     if (source.family() == target.family()) {
       return stored(value, target);
     }
-    Object result = stored(TypeConversions.convert(value, source, target), target);
-    // exact both ways: the stored result, converted back, gives the original value
-    Object back;
+    return stored(TypeConversions.convert(value, source, target), target);
+  }
+
+  /**
+   * Whether the target value {@code targetValue}, read from a column of type {@code target},
+   * already holds the source value {@code sourceValue}, read from a column of type {@code source},
+   * so that no update is needed. When the families differ and one side is text, they are compared
+   * in the other side's family, as Oracle compares a {@code NUMBER} with a {@code VARCHAR2}
+   * (DEC-020): a target text {@code 1.20} holds the source number {@code 1.2}, and a target text
+   * that is not a value of the source's family holds no source value.
+   *
+   * @throws ValueException when the source value cannot be written into the target ({@link
+   *     #toTarget})
+   */
+  public static boolean matches(
+      Object sourceValue, ColumnType source, Object targetValue, ColumnType target) {
+    Object expected = toTarget(sourceValue, source, target);
+    Object actual = stored(targetValue, target);
+    if (expected == null
+        || actual == null
+        || source.family() == target.family()
+        || target.family() != TypeFamily.TEXT) {
+      return equal(expected, actual);
+    }
+    Object read;
     try {
-      back = result == null ? null : TypeConversions.convertBack(result, target, source);
+      read = TypeConversions.fromText((String) actual, source);
     } catch (ValueException e) {
-      back = null;
+      return false;
     }
-    // the ISO T of a timestamp text is the documented alias of its blank (README.md > Type
-    // conversions; see PEND-008)
-    Object original =
-        source.family() == TypeFamily.TEXT && target.family() == TypeFamily.DATE_TIME
-            ? TypeConversions.withoutIsoT((String) value)
-            : value;
-    if (!equal(original, back)) {
-      throw new ValueException(
-          "the converted value does not convert back to the original value, so the conversion is"
-              + " not exact");
-    }
-    return result;
+    return equal(sourceValue, read);
   }
 
   /**

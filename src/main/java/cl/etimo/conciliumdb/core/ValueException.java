@@ -1,7 +1,7 @@
 package cl.etimo.conciliumdb.core;
 
 /**
- * A value the target would alter, or that a conversion cannot carry exactly (DEC-007, DEC-016). The
+ * A value the target would alter, or that a conversion cannot carry exactly (DEC-007, DEC-020). The
  * message states the reason only, never the value: the caller adds the table, the column and the
  * row position with {@link #at}.
  */

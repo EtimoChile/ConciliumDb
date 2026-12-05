@@ -94,7 +94,7 @@ All project content (code, docs, comments, commits, PRs, logs) is English.
 - Never weaken a guard rail (protected environments, `--confirm`, validation
   before reading) to make a test or a run pass.
 - Never let a value change silently: where a target would round, truncate or
-  replace a value, or a type conversion would not be exact both ways, fail
+  replace a value, or a type conversion would lose information, fail
   instead (`README.md` > "Comparing values", "Type conversions"). Key columns
   are never converted.
 - Do not weaken validation or error handling to make a test pass.
