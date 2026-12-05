@@ -8,17 +8,12 @@ import cl.etimo.conciliumdb.db.oracle.OracleEngine;
 import cl.etimo.conciliumdb.db.postgresql.PostgresqlEngine;
 import cl.etimo.conciliumdb.integration.KeyOrderFixture;
 import java.sql.Connection;
-import java.sql.DriverManager;
 import java.sql.SQLException;
-import java.time.Duration;
 import java.util.List;
 import java.util.Map;
-import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Tag;
 import org.junit.jupiter.api.Test;
-import org.testcontainers.oracle.OracleContainer;
-import org.testcontainers.postgresql.PostgreSQLContainer;
 
 /**
  * Contract: README.md > "Key order" across engines: Oracle and PostgreSQL read the same keys in the
@@ -42,41 +37,13 @@ class CrossKeyOrderTest {
           "KO_BINARY", "bytea",
           "KO_INSTANT", "timestamptz(6)");
 
-  private static OracleContainer oracle;
-  private static PostgreSQLContainer postgresql;
   private static Connection oracleConnection;
   private static Connection postgresqlConnection;
 
   @BeforeAll
   static void start() throws SQLException {
-    // the database takes about two minutes to open on a modest machine
-    oracle =
-        new OracleContainer("gvenzl/oracle-free:23-slim-faststart")
-            .withStartupTimeout(Duration.ofMinutes(5));
-    postgresql = new PostgreSQLContainer("postgres:17-alpine");
-    oracle.start();
-    postgresql.start();
-    oracleConnection =
-        DriverManager.getConnection(
-            oracle.getJdbcUrl(), oracle.getUsername(), oracle.getPassword());
-    postgresqlConnection =
-        DriverManager.getConnection(
-            postgresql.getJdbcUrl(), postgresql.getUsername(), postgresql.getPassword());
-  }
-
-  @AfterAll
-  static void stop() throws SQLException {
-    for (Connection connection : new Connection[] {oracleConnection, postgresqlConnection}) {
-      if (connection != null) {
-        connection.close();
-      }
-    }
-    if (oracle != null) {
-      oracle.stop();
-    }
-    if (postgresql != null) {
-      postgresql.stop();
-    }
+    oracleConnection = CrossDatabases.oracle().connection();
+    postgresqlConnection = CrossDatabases.postgresql().connection();
   }
 
   @Test
