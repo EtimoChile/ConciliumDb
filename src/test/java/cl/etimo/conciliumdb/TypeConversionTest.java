@@ -17,7 +17,7 @@ import java.util.Locale;
 import java.util.TimeZone;
 import org.junit.jupiter.api.Test;
 
-/** Contract: README.md > "Type conversions" (DEC-016), each pair of the matrix both ways. */
+/** Contract: README.md > "Type conversions" (DEC-020), each pair of the matrix both ways. */
 class TypeConversionTest {
 
   private static final ColumnType ORA_NUMBER_1 = ora("NUMBER", 1, 0);
@@ -96,7 +96,7 @@ class TypeConversionTest {
     assertInexact(Double.NaN, PG_FLOAT8, ORA_NUMBER);
     assertInexact(Double.POSITIVE_INFINITY, PG_FLOAT8, ORA_NUMBER);
     assertInexact(Double.NEGATIVE_INFINITY, PG_FLOAT8, ORA_NUMBER);
-    // -0.0 would come back as +0.0
+    // no number holds the sign of -0.0
     assertInexact(-0.0d, PG_FLOAT8, ORA_NUMBER);
   }
 
@@ -112,65 +112,70 @@ class TypeConversionTest {
   }
 
   @Test
-  void plainNumericTextBecomesAnExactNumber() {
-    // Spec: README.md > Type conversions (Text -> Exact number, strict parse)
+  void numericTextBecomesAnExactNumberInAnyPlainOrExponentNotation() {
+    // Spec: README.md > Type conversions (Text -> Exact number)
     // Given / When / Then
-    assertThat(Values.equal(convert("12345", PG_TEXT, ORA_NUMBER), new BigDecimal("12345")))
-        .isTrue();
-    assertThat(
-            Values.equal(convert("-1234.50", PG_TEXT, ORA_NUMBER_10_2), new BigDecimal("-1234.5")))
-        .isTrue();
+    String[][] cases = {
+      {"12345", "12345"},
+      {"-1234.50", "-1234.5"},
+      {"+1", "1"},
+      {"01", "1"},
+      {"1e3", "1000"},
+      {"1E-2", "0.01"},
+      {".5", "0.5"},
+      {"5.", "5"},
+      {"-0", "0"},
+      {"-0.00", "0"},
+    };
+    for (String[] c : cases) {
+      assertThat(Values.equal(convert(c[0], PG_TEXT, ORA_NUMBER), new BigDecimal(c[1])))
+          .as(c[0])
+          .isTrue();
+    }
     assertThat(Values.equal(convert("0.5", ORA_VARCHAR, pgNumeric(5, 1)), new BigDecimal("0.5")))
         .isTrue();
   }
 
   @Test
-  void numericTextWhoseFractionTheTargetWouldNotReadBackFails() {
-    // Spec: README.md > Type conversions (Text -> Exact number, exact in both directions)
-    // Given / When / Then: the text must have the fraction the target reads back as text
-    assertInexact("1.20", PG_TEXT, pgNumeric(10, 1));
-    assertInexact("1", PG_TEXT, pgNumeric(10, 2));
-    assertInexact("1.0", PG_TEXT, ORA_NUMBER_1);
-    assertInexact("1.50", PG_TEXT, ORA_NUMBER);
-    assertInexact("100.0", PG_TEXT, pgNumeric(5, -2));
-    assertThat(Values.equal(convert("1.2", PG_TEXT, pgNumeric(10, 1)), new BigDecimal("1.2")))
+  void numericTextKeepsItsValueWhateverTheTargetsScale() {
+    // Spec: README.md > Type conversions (Text -> Exact number, the value must fit)
+    // Given / When / Then: trailing zeros are not part of the value
+    assertThat(Values.equal(convert("1.20", PG_TEXT, pgNumeric(10, 1)), new BigDecimal("1.2")))
         .isTrue();
-    assertThat(Values.equal(convert("1.00", PG_TEXT, pgNumeric(10, 2)), BigDecimal.ONE)).isTrue();
-    assertThat(Values.equal(convert("100", PG_TEXT, pgNumeric(5, -2)), new BigDecimal("100")))
+    assertThat(Values.equal(convert("1", PG_TEXT, pgNumeric(10, 2)), BigDecimal.ONE)).isTrue();
+    assertThat(Values.equal(convert("1.0", PG_TEXT, ORA_NUMBER_1), BigDecimal.ONE)).isTrue();
+    assertThat(Values.equal(convert("100.0", PG_TEXT, pgNumeric(5, -2)), new BigDecimal("100")))
         .isTrue();
-    assertThat(Values.equal(convert("1.5", PG_TEXT, ORA_NUMBER), new BigDecimal("1.5"))).isTrue();
-    // and each accepted text comes back as the same text
-    for (String text : new String[] {"1.2", "-0.5", "100"}) {
-      ColumnType target = text.equals("100") ? pgNumeric(5, -2) : pgNumeric(10, 1);
-      assertThat(convert(convert(text, PG_TEXT, target), target, PG_TEXT)).isEqualTo(text);
-    }
+    // a digit the target would round away, or more digits than its precision, fail
+    assertInexact("1.25", PG_TEXT, pgNumeric(10, 1));
+    assertInexact("123", PG_TEXT, pgNumeric(5, -2));
+    assertInexact("10", PG_TEXT, ORA_NUMBER_1);
   }
 
   @Test
-  void numericTextInAnyOtherNotationFails() {
-    // Spec: README.md > Type conversions (spaces, +, exponents, grouping, locale separators fail)
+  void textThatIsNotANumberFails() {
+    // Spec: README.md > Type conversions (blanks, grouping, locale separators, words fail)
     // Given / When / Then
     for (String text :
         new String[] {
           " 1",
           "1 ",
-          "+1",
-          "1e3",
-          "1E3",
           "1,000",
           "1.000,5",
           "1,5",
-          ".5",
-          "5.",
           "",
           "-",
-          "01",
-          "-0",
-          "-0.00",
+          ".",
+          "+-1",
+          "1e",
+          "e3",
+          "1e3.5",
+          "abc",
           "NaN",
           "Infinity",
           "0x1F",
-          "١٢٣"
+          "١٢٣",
+          "1e9999999999"
         }) {
       assertInexact(text, PG_TEXT, ORA_NUMBER);
     }
@@ -192,12 +197,22 @@ class TypeConversionTest {
   }
 
   @Test
-  void floatingPointTextThatWouldNotReadBackTheSameFails() {
-    // Spec: README.md > Type conversions (it must read back to the same text)
+  void numericTextBecomesBinaryFloatingPointWhenItsShortestFormHasTheSameValue() {
+    // Spec: README.md > Type conversions (Text -> Binary floating point)
     // Given / When / Then
-    for (String text : new String[] {"0.10", "1e-1", "1", ".1", " 0.1", "0x1p3", "1d", "abc", ""}) {
+    for (String text : new String[] {"0.10", "1e-1", ".1", "+0.1"}) {
+      assertThat(convert(text, ORA_VARCHAR, PG_FLOAT8)).as(text).isEqualTo(0.1d);
+    }
+    assertThat(convert("1", ORA_VARCHAR, PG_FLOAT8)).isEqualTo(1.0d);
+    assertThat(convert("-Infinity", ORA_VARCHAR, PG_FLOAT8)).isEqualTo(Double.NEGATIVE_INFINITY);
+    // digits the double would round away, a value beyond its range, or not a number fail
+    for (String text :
+        new String[] {
+          "0.10000000000000001", "1e400", "1e-400", " 0.1", "0x1p3", "1d", "abc", "", "nan", "inf"
+        }) {
       assertInexact(text, ORA_VARCHAR, PG_FLOAT8);
     }
+    assertInexact("16777217", ORA_VARCHAR, PG_FLOAT4);
   }
 
   @Test
@@ -226,24 +241,27 @@ class TypeConversionTest {
   }
 
   @Test
-  void temporalTextThatWouldNotComeBackAsTheSameTextFails() {
-    // Spec: README.md > Type conversions (exact in both directions)
-    // Given / When / Then: a time of day into a date, a fraction with trailing zeros
-    assertInexact("2026-11-27 00:00:00", PG_TEXT, PG_DATE);
-    assertInexact("2026-11-27 13:45:00.1200", PG_TEXT, pgTimestamp("timestamp", 6));
-    assertInexact("2026-11-27 13:45:00.0", PG_TEXT, ORA_TIMESTAMP);
-    assertInexact("2026-11-27T13:45:00.10", PG_TEXT, ORA_TIMESTAMP);
-    assertThat(convert("2026-11-27 13:45:00.12", PG_TEXT, pgTimestamp("timestamp", 6)))
+  void temporalTextKeepsItsValueWhateverItsFractionZeros() {
+    // Spec: README.md > Type conversions (Text -> Date and time, the value must fit)
+    // Given / When / Then
+    assertThat(convert("2026-11-27 00:00:00", PG_TEXT, PG_DATE))
+        .isEqualTo(LocalDateTime.of(2026, 11, 27, 0, 0));
+    assertThat(convert("2026-11-27 13:45:00.1200", PG_TEXT, pgTimestamp("timestamp", 6)))
         .isEqualTo(LocalDateTime.of(2026, 11, 27, 13, 45, 0, 120_000_000));
+    assertThat(convert("2026-11-27T13:45:00.0", PG_TEXT, ORA_TIMESTAMP))
+        .isEqualTo(LocalDateTime.of(2026, 11, 27, 13, 45));
+    // a fraction finer than the target keeps fails
+    assertInexact("2026-11-27 13:45:00.1234567", PG_TEXT, pgTimestamp("timestamp", 6));
   }
 
   @Test
-  void aNumberWhoseFloatingPointComesBackAsAnotherNumberFails() {
-    // Spec: README.md > Type conversions (Exact number -> Binary floating point, both ways)
-    // Given 2^60: exact in a double, but its shortest decimal form reads back as another number
+  void aNumberBecomesBinaryFloatingPointWhenTheDoubleHoldsItsValue() {
+    // Spec: README.md > Type conversions (Exact number -> Binary floating point)
+    // Given 2^60, held exactly by a double, and 2^60 + 1, which is not
     BigDecimal twoToThe60 = new BigDecimal("1152921504606846976");
     // When / Then
-    assertInexact(twoToThe60, pg("int8"), PG_FLOAT8);
+    assertThat(convert(twoToThe60, pg("int8"), PG_FLOAT8)).isEqualTo(0x1p60);
+    assertInexact(twoToThe60.add(BigDecimal.ONE), pg("int8"), PG_FLOAT8);
     assertInexact(new BigDecimal("16777217"), pg("int8"), PG_FLOAT4);
     assertThat(convert(new BigDecimal("1024"), pg("int8"), PG_FLOAT8)).isEqualTo(1024.0);
     assertThat(convert(new BigDecimal("0.5"), ORA_NUMBER, PG_FLOAT4)).isEqualTo(0.5);
@@ -304,6 +322,27 @@ class TypeConversionTest {
       Locale.setDefault(locale);
       TimeZone.setDefault(zone);
     }
+  }
+
+  @Test
+  void aTargetTextIsComparedAsAValueOfTheSourcesFamily() {
+    // Spec: README.md > Comparing values (precedence: text compares as the other family)
+    // Given / When / Then: the target already holds the value, in another notation
+    assertThat(Values.matches(new BigDecimal("1.2"), ORA_NUMBER, "1.20", PG_TEXT)).isTrue();
+    assertThat(Values.matches(new BigDecimal("1000"), ORA_NUMBER, "1e3", PG_TEXT)).isTrue();
+    assertThat(Values.matches(0.1d, PG_FLOAT8, "0.10", ORA_VARCHAR)).isTrue();
+    LocalDateTime midnight = LocalDateTime.of(2026, 11, 27, 0, 0);
+    assertThat(Values.matches(midnight, PG_DATE, "2026-11-27T00:00:00", ORA_VARCHAR)).isTrue();
+    // a text source compares as the target's family
+    assertThat(Values.matches("1.20", PG_TEXT, new BigDecimal("1.2"), ORA_NUMBER)).isTrue();
+    // another value, a text that is not a number, or NULL against a value, do not match
+    assertThat(Values.matches(new BigDecimal("1.2"), ORA_NUMBER, "1.21", PG_TEXT)).isFalse();
+    assertThat(Values.matches(new BigDecimal("1.2"), ORA_NUMBER, "abc", PG_TEXT)).isFalse();
+    assertThat(Values.matches(new BigDecimal("1.2"), ORA_NUMBER, null, PG_TEXT)).isFalse();
+    assertThat(Values.matches(null, ORA_NUMBER, null, PG_TEXT)).isTrue();
+    // a source value the target cannot hold fails instead of comparing
+    assertThatThrownBy(() -> Values.matches("abc", PG_TEXT, BigDecimal.ONE, ORA_NUMBER))
+        .isInstanceOf(ValueException.class);
   }
 
   @Test

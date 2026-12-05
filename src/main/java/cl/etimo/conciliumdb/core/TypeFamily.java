@@ -1,7 +1,7 @@
 package cl.etimo.conciliumdb.core;
 
 /**
- * Type families of the canonical value model (README.md > "Type conversions", DEC-016). Every
+ * Type families of the canonical value model (README.md > "Type conversions", DEC-020). Every
  * column type of a supported engine belongs to one family, which fixes the Java class of its
  * canonical values.
  */

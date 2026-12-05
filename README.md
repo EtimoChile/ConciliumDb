@@ -14,7 +14,7 @@ ConciliumDb may synchronize **any environment, production included**. Environmen
 - **Diff before you sync.** `cdb-diff` runs the same merge as `cdb-sync` and reports what would change, table by table, without writing.
 - **Across engines.** Keys are ordered in a binary order that every supported engine can produce and that a Java comparator reproduces, so an Oracle stream and a PostgreSQL stream can be merged with each other.
 - **Values are compared as the target would store them.** A source value is converted to what the target column would hold before it is compared, so engine differences (Oracle's `''` as `NULL`, `CHAR` padding, `1` and `1.00`) do not show up as false differences.
-- **Columns may change type.** A column stored as `NUMBER(1)` on one side and `boolean` on the other, or as a number in one and text in the other, is converted automatically, as long as the conversion is exact both ways.
+- **Columns may change type.** A column stored as `NUMBER(1)` on one side and `boolean` on the other, or as a number in one and text in the other, is converted automatically into the target's standard form, as long as the conversion keeps the value.
 - **Nothing changes silently.** Where the target would round, truncate or replace a value, or a conversion would lose information, ConciliumDb fails instead of writing it.
 - **Only what differs is written.** Equal rows are left untouched; a second run on a synchronized target writes nothing.
 - **Logical and physical configuration are separate.** A job references logical database aliases; environment configuration maps them to JDBC connections.
@@ -58,7 +58,7 @@ while s or t:
 5. **No automatic recovery.** No persisted execution state or resume-from-checkpoint logic. A synchronization is idempotent: re-running it finishes what a failed run left.
 6. **Database-enforced integrity.** Existing foreign keys and constraints remain authoritative. If a change violates a constraint, the target database reports an error and the command fails.
 7. **Minimal privilege.** `cdb-diff` needs `SELECT` on both sides; `cdb-sync` needs `SELECT` on the source and `SELECT`, `INSERT`, `UPDATE` (and `DELETE` for tables with `delete: true`) on the target, plus what its SQL hooks require.
-8. **Conversion, not transformation.** A value may change type when the conversion is exact both ways (see [Type conversions](#type-conversions)); its meaning never changes. Recoding values (`'Y'`/`'N'` into `true`/`false`), masking, splitting or joining columns belong in SQL hooks or in a view the source reads.
+8. **Conversion, not transformation.** A value may change type when the conversion keeps it whole (see [Type conversions](#type-conversions)); its meaning never changes. Recoding values (`'Y'`/`'N'` into `true`/`false`), masking, splitting or joining columns belong in SQL hooks or in a view the source reads.
 9. **Not a replication tool.** No change data capture, no continuous synchronization, no conflict resolution between two writers: the source wins, once, when the command runs.
 
 ## Installation
@@ -254,7 +254,7 @@ Each column pair is compared in a canonical value model, after converting the so
 - **LOBs** (Oracle `CLOB`, `NCLOB`, `BLOB`) are compared by streaming both values chunk by chunk, in bounded memory. PostgreSQL `text` and `bytea` are ordinary columns, read whole. Within one engine they may instead be compared in SQL, as in InitiumDb's DEC-027, so that unchanged LOBs never travel.
 - **`NULL`** equals only `NULL`.
 
-When the two columns have different types, the source value is first [converted](#type-conversions) to the target's type and then compared as above.
+When the two columns have different types, the source value is first [converted](#type-conversions) to the target's type. When one of the two is text, the comparison then happens in the other side's family, as Oracle compares a `NUMBER` with a `VARCHAR2`: a target text `'1.20'` already holds a source number `1.2`, and is left as it is; a target text that is not a value of that family (`'abc'` against a number) is a difference.
 
 The rule in all cases: **no silent alteration**. Where the target would accept a value but change it (rounding, truncation of a fraction, character replacement), or a conversion would lose information, ConciliumDb fails the table, naming the table, the column and the position of the row, never the value. Where the target rejects a value on its own (a text longer than the column, a constraint), the target's error is reported. In both cases the batches committed before stay committed.
 
@@ -272,24 +272,24 @@ Types are grouped in families:
 | Binary | `RAW`, `BLOB` | `bytea` |
 | Boolean | `BOOLEAN` (23ai) | `boolean` |
 
-Columns of the same family are compared and written directly, under the rules above. Columns of different families are converted automatically when the pair is in the table below. A conversion is accepted only if it is **exact in both directions**: converting the result back gives the original value. A value that cannot be converted exactly fails the table, naming the table, the column and the row position, never the value.
+Columns of the same family are compared and written directly, under the rules above. Columns of different families are converted automatically when the pair is in the table below. Synchronization goes one way, so a value is written in the **target's standard form**, and the conversion is accepted only if it **keeps the value**: nothing rounded, truncated or dropped. Two texts with the same value (`'1.20'` and `'1.2'`) become the same number; that is not a loss, since the target holds the value, not the notation. A value that cannot be converted without loss, or a text that is not a value of the target's family (`'abc'` into a number), fails the table, naming the table, the column and the row position, never the value.
 
 | Source family | Target family | Conversion |
 | --- | --- | --- |
 | Boolean | Exact number | `true` → `1`, `false` → `0` |
 | Exact number | Boolean | `1` → `true`, `0` → `false`; any other number fails |
-| Exact number | Binary floating point | only if the double (or float) holds the decimal exactly (`0.5` yes, `0.1` no) |
+| Exact number | Binary floating point | only if the double (or float) holds the number exactly (`0.5` yes, `0.1` no) |
 | Binary floating point | Exact number | through its shortest decimal form (`0.1`), which must fit the target's precision and scale; `NaN` and the infinities fail |
 | Exact number | Text | plain notation with the source column's declared scale (the value's own when none is declared), no exponent, no grouping: `12345`, `-1234.50` |
-| Text | Exact number | strict parse of that notation (optional `-`, digits without leading zeros, optional `.` and digits); spaces, `+`, exponents, grouping, locale separators, leading zeros (`01`), a negative zero (`-0`) and a fraction other than the one the target reads back (as many digits as its declared scale, none for a scale of zero or less, no trailing zeros when the scale floats: `1.20` into `numeric(10,1)` or `1` into `numeric(10,2)`) fail, since they would not come back as the same text |
+| Text | Exact number | a decimal numeral in ASCII digits: optional sign, digits with an optional `.` (`.5` and `5.` too), optional exponent (`+01`, `1.20`, `1e3`, `-0`); its value must fit the target's precision and scale (`1.20` into `numeric(10,1)` is `1.2`, `1.25` fails); blanks, grouping, locale separators, `NaN`, hexadecimal and anything else fail |
 | Binary floating point | Text | shortest decimal form that reads back to the same value (`0.1`, `4.9E-324`, `NaN`, `Infinity`) |
-| Text | Binary floating point | strict parse of that form; it must read back to the same text |
+| Text | Binary floating point | a decimal numeral as above, or exactly `NaN`, `Infinity`, `-Infinity`; the double (or float) must keep its value: its shortest decimal form has the text's value (`0.10` yes, `0.10000000000000001` no), and a value beyond its range fails |
 | Date and time | Text | `yyyy-MM-dd` for a date, `yyyy-MM-dd HH:mm:ss` with a fraction without trailing zeros (`2026-11-27 13:45:00.123`) for a timestamp |
-| Text | Date and time | strict parse of those forms (with the date's form for a date column and no trailing zeros in the fraction, so that it comes back as the same text), also with an ISO `T` in place of the blank; anything else fails |
+| Text | Date and time | `yyyy-MM-dd`, or `yyyy-MM-dd HH:mm:ss` with a blank or an ISO `T` and an optional fraction of one to nine digits; the value must fit the target (a time of day fails into a date, a fraction finer than it keeps fails); anything else fails |
 | Date | Timestamp | at midnight |
 | Timestamp | Date | only if the time of day is zero; Oracle `DATE` holds a time of day, so it is a timestamp to PostgreSQL `timestamp` and a date only to PostgreSQL `date` under this rule |
 
-Comparison happens after the conversion, in the target's type, so the target holds exactly the converted value: a target text `'01'` against a source number `1` is a difference, and becomes `'1'`. Conversions never depend on the locale, the time zone or the session settings of either database or of the JVM.
+A text written into a text column is the source value in the target's standard form above, so a new or changed row gets `'1'` for the number `1`; a target text that already holds the value in another notation (`'01'`) is not a difference (see [Comparing values](#comparing-values)). Conversions never depend on the locale, the time zone or the session settings of either database or of the JVM.
 
 Not converted automatically, because they need information the columns do not carry, and failing validation: a timestamp with time zone and one without (which zone?), text that encodes a boolean (`'Y'`/`'N'`, `'S'`/`'N'`, `'T'`/`'F'`), binary and text (which encoding?), and LOBs and their non-LOB counterparts of another family. See [Open questions](#open-questions).
 
