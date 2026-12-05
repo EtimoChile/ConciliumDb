@@ -4,15 +4,15 @@ import static cl.etimo.conciliumdb.integration.cross.CrossDatabases.assertAltere
 import static cl.etimo.conciliumdb.integration.cross.CrossDatabases.assertCarried;
 import static cl.etimo.conciliumdb.integration.cross.CrossDatabases.assertRefused;
 import static cl.etimo.conciliumdb.integration.cross.CrossDatabases.column;
-import static org.assertj.core.api.Assertions.assertThat;
 
 import cl.etimo.conciliumdb.integration.cross.CrossDatabases.Column;
 import cl.etimo.conciliumdb.integration.cross.CrossDatabases.Database;
-import cl.etimo.conciliumdb.integration.cross.CrossDatabases.Transfer;
 import java.math.BigDecimal;
 import java.sql.SQLException;
 import java.time.Instant;
 import java.time.LocalDateTime;
+import java.util.Arrays;
+import java.util.List;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Tag;
 import org.junit.jupiter.api.Test;
@@ -52,11 +52,12 @@ class CrossValueRoundTripTest {
   @Test
   void anEmptyPostgresqlTextIsNullInOracle() throws SQLException {
     // Spec: README.md > Comparing values (Oracle '' is NULL)
-    // Given / When
-    Transfer transfer =
-        assertCarried(column(postgresql, "text"), column(oracle, "VARCHAR2(10 CHAR)"), "");
-    // Then
-    assertThat(transfer.target()).containsExactly((Object) null);
+    // Given / When / Then
+    assertCarried(
+        column(postgresql, "text"),
+        column(oracle, "VARCHAR2(10 CHAR)"),
+        List.of(""),
+        Arrays.asList((Object) null));
   }
 
   @Test
@@ -66,11 +67,17 @@ class CrossValueRoundTripTest {
     // Given
     Column oracleChar = column(oracle, "CHAR(5 CHAR)");
     Column postgresqlChar = column(postgresql, "char(5)");
-    // When / Then
-    assertCarried(oracleChar, postgresqlChar, "ab", "     ", "a\t", null);
-    Transfer transfer = assertCarried(postgresqlChar, oracleChar, "ab", "  ", "", null);
-    assertThat(transfer.target().get(1)).isEqualTo("     ");
-    assertThat(transfer.target().get(2)).isEqualTo("     ");
+    // When / Then: both read a fixed-length value padded to its length
+    assertCarried(
+        oracleChar,
+        postgresqlChar,
+        Arrays.asList("ab", "     ", "a\t", null),
+        Arrays.asList("ab   ", "     ", "a\t   ", null));
+    assertCarried(
+        postgresqlChar,
+        oracleChar,
+        Arrays.asList("ab", "  ", "", null),
+        Arrays.asList("ab   ", "     ", "     ", null));
   }
 
   @Test
@@ -247,9 +254,11 @@ class CrossValueRoundTripTest {
     // When / Then
     assertCarried(column(oracle, "RAW(16)"), column(postgresql, "bytea"), bytes);
     assertCarried(column(postgresql, "bytea"), column(oracle, "RAW(16)"), bytes);
-    Transfer empty =
-        assertCarried(column(postgresql, "bytea"), column(oracle, "RAW(16)"), new byte[0]);
-    assertThat(empty.target()).containsExactly((Object) null);
+    assertCarried(
+        column(postgresql, "bytea"),
+        column(oracle, "RAW(16)"),
+        List.of(new byte[0]),
+        Arrays.asList((Object) null));
   }
 
   @Test

@@ -9,7 +9,6 @@ import static org.assertj.core.api.Assertions.assertThat;
 import cl.etimo.conciliumdb.core.Values;
 import cl.etimo.conciliumdb.integration.cross.CrossDatabases.Column;
 import cl.etimo.conciliumdb.integration.cross.CrossDatabases.Database;
-import cl.etimo.conciliumdb.integration.cross.CrossDatabases.Transfer;
 import java.math.BigDecimal;
 import java.sql.SQLException;
 import java.time.LocalDateTime;
@@ -44,15 +43,7 @@ class CrossTypeConversionTest {
   private static void assertConverted(
       Column source, Column target, List<Object> values, List<Object> converted)
       throws SQLException {
-    Transfer transfer = assertCarried(source, target, values.toArray());
-    for (int i = 0; i < converted.size(); i++) {
-      Object stored = Values.stored(transfer.target().get(i), target.type());
-      assertThat(Values.equal(converted.get(i), stored))
-          .as(
-              "%s -> %s: %s becomes %s, not %s",
-              source, target, values.get(i), converted.get(i), stored)
-          .isTrue();
-    }
+    assertCarried(source, target, values, converted);
   }
 
   private static BigDecimal number(String text) {

@@ -43,8 +43,11 @@ final class CrossDatabases {
     }
   }
 
-  /** A transfer of values from a source column to a target column, as each column holds them. */
-  record Transfer(List<Object> source, List<Object> expected, List<Object> target) {}
+  /**
+   * A transfer of values from a source column to a target column: the source values as the source
+   * column holds them, the values written into the target and the target values as read back.
+   */
+  record Transfer(List<Object> source, List<Object> written, List<Object> target) {}
 
   private static final AtomicInteger TABLES = new AtomicInteger();
 
@@ -164,26 +167,42 @@ final class CrossDatabases {
   static Transfer transfer(Column source, Column target, List<Object> values) throws SQLException {
     write(source, values);
     List<Object> read = read(source);
-    List<Object> expected = new ArrayList<>();
+    List<Object> written = new ArrayList<>();
     for (Object value : read) {
-      expected.add(Values.toTarget(value, source.type(), target.type()));
+      written.add(Values.toTarget(value, source.type(), target.type()));
     }
-    write(target, expected);
-    return new Transfer(read, expected, read(target));
+    write(target, written);
+    return new Transfer(read, written, read(target));
   }
 
   /**
    * Checks that every value of {@code values} goes from {@code source} into {@code target} and
-   * comes back from the target column as converted, so that the merge finds nothing to update.
+   * reads back from the target column unchanged ({@link Values#equal}), so that the merge finds
+   * nothing to update.
    */
   static Transfer assertCarried(Column source, Column target, Object... values)
       throws SQLException {
-    Transfer transfer = transfer(source, target, Arrays.asList(values));
-    for (int i = 0; i < values.length; i++) {
+    List<Object> list = Arrays.asList(values);
+    return assertCarried(source, target, list, list);
+  }
+
+  /**
+   * Checks that every value of {@code values} goes from {@code source} into {@code target} and
+   * reads back from the target column as the value of {@code expected} at the same position, given
+   * by the specification rather than computed by the conversion, and that the merge then finds
+   * nothing to update. The assertion messages name the columns and the row, never a value.
+   */
+  static Transfer assertCarried(
+      Column source, Column target, List<Object> values, List<Object> expected)
+      throws SQLException {
+    Transfer transfer = transfer(source, target, values);
+    assertThat(transfer.target().size())
+        .as("%s -> %s: rows read", source, target)
+        .isEqualTo(expected.size());
+    for (int i = 0; i < expected.size(); i++) {
       String what = source + " -> " + target + ", row " + i;
-      Object stored = Values.stored(transfer.target().get(i), target.type());
-      assertThat(Values.equal(transfer.expected().get(i), stored))
-          .as("%s: %s written, %s read", what, transfer.expected().get(i), stored)
+      assertThat(Values.equal(expected.get(i), transfer.target().get(i)))
+          .as("%s: the target reads back the specified value", what)
           .isTrue();
       assertThat(
               Values.matches(
@@ -212,6 +231,8 @@ final class CrossDatabases {
    */
   static void assertAlteredByTheDatabase(Column target, Object value) throws SQLException {
     Object read = stored(target, value).getFirst();
-    assertThat(Values.equal(value, read)).as("%s stores %s as %s", target, value, read).isFalse();
+    assertThat(Values.equal(value, read))
+        .as("%s keeps the value, so it would not alter it", target)
+        .isFalse();
   }
 }
