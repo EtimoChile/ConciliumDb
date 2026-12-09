@@ -1,0 +1,196 @@
+package cl.etimo.conciliumdb.integration.postgresql;
+
+import static org.assertj.core.api.Assertions.assertThat;
+
+import cl.etimo.conciliumdb.integration.ApplyFixture;
+import java.nio.file.Path;
+import java.sql.Connection;
+import java.sql.DriverManager;
+import java.sql.ResultSet;
+import java.sql.SQLException;
+import java.sql.Statement;
+import java.util.ArrayList;
+import java.util.List;
+import org.junit.jupiter.api.AfterAll;
+import org.junit.jupiter.api.BeforeAll;
+import org.junit.jupiter.api.Tag;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
+import org.testcontainers.postgresql.PostgreSQLContainer;
+
+/**
+ * Contract: README.md > "Applying changes", "Identity columns" and "SQL hooks" on a disposable
+ * PostgreSQL. Opt-in: {@code mvn test -Ppostgresql-integration} (needs Docker).
+ */
+@Tag("postgresql_integration")
+class PostgresqlApplyTest {
+
+  private static PostgreSQLContainer database;
+  private static Connection connection;
+
+  @TempDir static Path dir;
+
+  @BeforeAll
+  static void start() throws SQLException {
+    database = new PostgreSQLContainer("postgres:17-alpine");
+    database.start();
+    connection =
+        DriverManager.getConnection(
+            database.getJdbcUrl(), database.getUsername(), database.getPassword());
+  }
+
+  @AfterAll
+  static void stop() throws SQLException {
+    if (connection != null) {
+      connection.close();
+    }
+    if (database != null) {
+      database.stop();
+    }
+  }
+
+  private static ApplyFixture job() {
+    ApplyFixture.Server server =
+        new ApplyFixture.Server(
+            "postgresql", database.getJdbcUrl(), database.getUsername(), database.getPassword());
+    return new ApplyFixture(dir, server, server);
+  }
+
+  private static void execute(String... statements) throws SQLException {
+    try (Statement statement = connection.createStatement()) {
+      for (String sql : statements) {
+        statement.execute(sql);
+      }
+    }
+  }
+
+  private static List<String> column(String query) throws SQLException {
+    try (Statement statement = connection.createStatement();
+        ResultSet rows = statement.executeQuery(query)) {
+      List<String> values = new ArrayList<>();
+      while (rows.next()) {
+        values.add(rows.getString(1));
+      }
+      return values;
+    }
+  }
+
+  private static String pair(String name, String extra) {
+    return "tables:\n  - name: " + name + "_s\n    targetName: " + name + "_t\n" + extra;
+  }
+
+  @ParameterizedTest(name = "{1}")
+  @CsvSource(
+      delimiter = ';',
+      quoteCharacter = '"',
+      value = {
+        "k_int2; smallint; 1; 2",
+        "k_int4; integer; 1; 2",
+        "k_int8; bigint; 9223372036854775806; 9223372036854775807",
+        "k_num; numeric(10,2); 1.50; 2.25",
+        "k_anynum; numeric; 0.1000; 12345678901234567890.5",
+        "k_text; text; 'a '; 'b'",
+        "k_varchar; varchar(10); 'ñandú'; 'z'",
+        "k_char; char(5); 'ab'; 'cd'",
+        "k_date; date; '2024-02-29'; '2024-03-01'",
+        "k_ts; timestamp; '2024-01-01 10:20:30.123456'; '2024-01-02 00:00:00'",
+        "k_ts3; timestamp(3); '2024-01-01 10:20:30.123'; '2024-01-02 00:00:00'",
+        "k_tstz; timestamptz; '2024-01-01 10:20:30.5-03'; '2024-01-02 00:00:00+00'",
+        "k_bytea; bytea; '\\x00ff'; '\\x01'"
+      })
+  void updatesAndDeletesFindTheRowJustReadForEveryKeyType(
+      String name, String type, String first, String second) throws SQLException {
+    // Spec: README.md > Applying changes (locator and key, IS NULL for a null key value)
+    // Given
+    execute(
+        "CREATE TABLE " + name + "_s (k " + type + ", v text)",
+        "CREATE TABLE " + name + "_t (k " + type + ", v text)",
+        "INSERT INTO " + name + "_s VALUES (" + first + ", 'new'), (NULL, 'new')",
+        "INSERT INTO "
+            + name
+            + "_t VALUES ("
+            + first
+            + ", 'old'), ("
+            + second
+            + ", 'old'), (NULL, 'old')");
+    ApplyFixture job = job().tables(pair(name, "    key: [k]\n    delete: true\n"));
+
+    // When
+    ApplyFixture.Run sync = job.sync();
+    ApplyFixture.Run diff = job.diff();
+
+    // Then
+    assertThat(sync.exitCode()).as(sync.err()).isZero();
+    assertThat(sync.out()).contains("0 inserted, 2 updated, 1 deleted");
+    assertThat(diff.exitCode()).as(diff.out() + diff.err()).isZero();
+  }
+
+  @Test
+  void aGeneratedAlwaysIdentityReceivesTheSourceValue() throws SQLException {
+    // Spec: README.md > Identity columns
+    // Given
+    execute(
+        "CREATE TABLE ident_s (id integer PRIMARY KEY, v text)",
+        "CREATE TABLE ident_t (id integer GENERATED ALWAYS AS IDENTITY PRIMARY KEY, v text)",
+        "INSERT INTO ident_s VALUES (40, 'a')");
+    ApplyFixture job = job().tables(pair("ident", ""));
+
+    // When
+    ApplyFixture.Run sync = job.sync();
+
+    // Then
+    assertThat(sync.exitCode()).as(sync.err()).isZero();
+    assertThat(column("SELECT id FROM ident_t")).containsExactly("40");
+  }
+
+  @Test
+  void aConstraintViolationNamesTheConstraintAndNoValue() throws SQLException {
+    // Spec: README.md > Errors, repeatability and observability
+    // Given
+    execute(
+        "CREATE TABLE uni_s (id integer PRIMARY KEY, v text)",
+        "CREATE TABLE uni_t (id integer PRIMARY KEY, v text CONSTRAINT one_v UNIQUE)",
+        "INSERT INTO uni_s VALUES (1, 'Zulema'), (2, 'Zulema')");
+    ApplyFixture job = job().tables(pair("uni", ""));
+
+    // When
+    ApplyFixture.Run sync = job.sync();
+
+    // Then
+    assertThat(sync.exitCode()).isEqualTo(1);
+    assertThat(sync.err()).contains("one_v").doesNotContain("Zulema");
+  }
+
+  @Test
+  void hookVariablesOfEveryKindCanBeBoundAndWrittenAsLiterals() throws SQLException {
+    // Spec: README.md > SQL hooks (hook variables)
+    // Given
+    execute(
+        "CREATE TABLE hk_s (id integer PRIMARY KEY)",
+        "CREATE TABLE hk_t (id integer PRIMARY KEY)",
+        "CREATE TABLE hk_log (n numeric, t text, d date, ts timestamp, tz timestamptz,"
+            + " b boolean, x bytea)");
+    ApplyFixture job =
+        job()
+            .tables(pair("hk", ""))
+            .preHook(
+                "-- cdb:set SELECT 12.5 AS n, 'o''brien \\ $$' AS t, DATE '2024-02-29' AS d,"
+                    + " TIMESTAMP '2024-01-01 10:20:30.5' AS ts,"
+                    + " TIMESTAMPTZ '2024-01-01 10:20:30+02' AS tz, true AS b,"
+                    + " '\\x00ff'::bytea AS x\n"
+                    + "INSERT INTO hk_log VALUES (:n, :t, :d, :ts, :tz, :b, :x);\n"
+                    + "INSERT INTO hk_log (n, t, d, ts, b) VALUES (${n}, ${t}, ${d}, ${ts}, ${b});\n");
+
+    // When
+    ApplyFixture.Run sync = job.sync();
+
+    // Then
+    assertThat(sync.exitCode()).as(sync.err()).isZero();
+    assertThat(column("SELECT count(*) FROM (SELECT DISTINCT n, t, d, ts, b FROM hk_log) r"))
+        .containsExactly("1");
+    assertThat(column("SELECT count(*) FROM hk_log WHERE t = 'o''brien \\ $$'"))
+        .containsExactly("2");
+  }
+}

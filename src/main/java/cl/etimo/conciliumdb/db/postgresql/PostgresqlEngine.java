@@ -6,6 +6,7 @@ import cl.etimo.conciliumdb.core.TypeFamily;
 import cl.etimo.conciliumdb.core.ValueException;
 import cl.etimo.conciliumdb.db.DatabaseEngine;
 import cl.etimo.conciliumdb.db.Dictionary;
+import cl.etimo.conciliumdb.db.SqlLiterals;
 import cl.etimo.conciliumdb.db.TableDescription;
 import java.math.BigDecimal;
 import java.sql.Connection;
@@ -14,10 +15,16 @@ import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.sql.Statement;
 import java.sql.Types;
+import java.time.OffsetDateTime;
+import java.time.OffsetTime;
 import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.List;
+import java.util.Locale;
 import java.util.Optional;
+import java.util.Set;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 
 /** PostgreSQL profile of the engine contract. */
 public final class PostgresqlEngine implements DatabaseEngine {
@@ -30,7 +37,7 @@ public final class PostgresqlEngine implements DatabaseEngine {
   private static final String DESCRIBE =
       "SELECT a.attname, format_type(a.atttypid, a.atttypmod) AS full_type,"
           + " base.typname AS base_type, base.modifier,"
-          + " a.attnotnull, a.attgenerated <> '' AS generated"
+          + " a.attnotnull, a.attgenerated <> '' AS generated, a.attidentity AS identity"
           + " FROM pg_catalog.pg_attribute a"
           + " JOIN pg_catalog.pg_class c ON c.oid = a.attrelid"
           + " JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace"
@@ -66,13 +73,14 @@ public final class PostgresqlEngine implements DatabaseEngine {
         while (rows.next()) {
           columns.add(
               column(
-                  rows.getString("attname"),
-                  rows.getString("full_type"),
-                  rows.getString("base_type"),
-                  rows.getInt("modifier"),
-                  !rows.getBoolean("attnotnull"),
-                  rows.getBoolean("generated"),
-                  encoding));
+                      rows.getString("attname"),
+                      rows.getString("full_type"),
+                      rows.getString("base_type"),
+                      rows.getInt("modifier"),
+                      !rows.getBoolean("attnotnull"),
+                      rows.getBoolean("generated"),
+                      encoding)
+                  .withIdentity(identity(rows.getString("identity"))));
         }
       }
     }
@@ -82,6 +90,16 @@ public final class PostgresqlEngine implements DatabaseEngine {
     return Optional.of(
         new TableDescription(
             namespace, table, columns, Dictionary.primaryKey(connection, namespace, table)));
+  }
+
+  /** {@code attidentity}: {@code a} always, {@code d} by default, empty when not an identity. */
+  private static TableDescription.Identity identity(String attidentity) {
+    if ("a".equals(attidentity)) {
+      return TableDescription.Identity.ALWAYS;
+    }
+    return "d".equals(attidentity)
+        ? TableDescription.Identity.BY_DEFAULT
+        : TableDescription.Identity.NONE;
   }
 
   /**
@@ -249,6 +267,197 @@ public final class PostgresqlEngine implements DatabaseEngine {
   @Override
   public String withHint(String select, String hint) {
     return "/*+ " + hint + " */ " + select;
+  }
+
+  /**
+   * A {@code char(n)} key is compared as {@code bpchar}: against a {@code varchar} parameter,
+   * PostgreSQL would drop the column's padding and keep the parameter's.
+   */
+  @Override
+  public String keyMatches(ColumnType type, String quotedColumn) {
+    if (type.family() == TypeFamily.TEXT && type.fixedLength()) {
+      return quotedColumn + " = CAST(? AS bpchar)";
+    }
+    return DatabaseEngine.super.keyMatches(type, quotedColumn);
+  }
+
+  @Override
+  public boolean writesAlwaysIdentity() {
+    return true;
+  }
+
+  @Override
+  public String insertClause(List<TableDescription.Column> columns) {
+    return columns.stream().anyMatch(c -> c.identity() == TableDescription.Identity.ALWAYS)
+        ? " OVERRIDING SYSTEM VALUE"
+        : "";
+  }
+
+  private static final Pattern CONSTRAINT = Pattern.compile("constraint \"([^\"]+)\"");
+  private static final Pattern NULL_COLUMN = Pattern.compile("null value in column \"([^\"]+)\"");
+
+  @Override
+  public Optional<String> errorSubject(SQLException e) {
+    String message = e.getMessage() == null ? "" : e.getMessage();
+    Matcher column = NULL_COLUMN.matcher(message);
+    if (column.find()) {
+      return Optional.of("column " + column.group(1));
+    }
+    Matcher constraint = CONSTRAINT.matcher(message);
+    return constraint.find() ? Optional.of("constraint " + constraint.group(1)) : Optional.empty();
+  }
+
+  /** Syntax errors and access rule violations (SQLState class 42). */
+  @Override
+  public boolean errorMessageIsSafe(SQLException e) {
+    return e.getSQLState() != null && e.getSQLState().startsWith("42");
+  }
+
+  /** {@code timestamptz} and {@code timetz} are read with their offset; they have no literal. */
+  @Override
+  public Object hookValue(ResultSet rows, int column) throws SQLException {
+    String typeName = rows.getMetaData().getColumnTypeName(column);
+    if (isTimestampTz(typeName)) {
+      return rows.getObject(column, OffsetDateTime.class);
+    }
+    if ("timetz".equalsIgnoreCase(typeName)) {
+      return rows.getObject(column, OffsetTime.class);
+    }
+    if (isBitString(typeName)) {
+      // pgjdbc reads bit(1) as a boolean; its text keeps the bit string
+      return rows.getString(column);
+    }
+    return DatabaseEngine.super.hookValue(rows, column);
+  }
+
+  /**
+   * The standard literals, except that pgjdbc reports {@code bit(n)} and {@code boolean} both as
+   * {@code BIT} (only {@code boolean} gets {@code TRUE}/{@code FALSE}) and {@code timestamptz} as
+   * {@code TIMESTAMP} (no literal), and that text holding a backslash is written {@code E'...'}.
+   */
+  @Override
+  public Optional<String> literal(Object value, int jdbcType, String typeName) {
+    String name = typeName == null ? "" : typeName.toLowerCase(Locale.ROOT);
+    if ((jdbcType == Types.BIT && !name.equals("bool")) || isTimestampTz(name)) {
+      return Optional.empty();
+    }
+    Optional<String> standard = SqlLiterals.standard(value, jdbcType);
+    if (standard.isPresent() && value instanceof String text && text.indexOf('\\') >= 0) {
+      return Optional.of("E" + SqlLiterals.text(text.replace("\\", "\\\\")));
+    }
+    return standard;
+  }
+
+  /**
+   * An escape string {@code E'...'}, a dollar-quoted string ({@code $${} always starts an
+   * identifier reference) and a block comment, which nests.
+   */
+  @Override
+  public int quotedSectionEnd(String sql, int start) {
+    boolean afterName = start > 0 && isNamePart(sql.charAt(start - 1));
+    char c = sql.charAt(start);
+    if (sql.startsWith("/*", start)) {
+      return nestedCommentEnd(sql, start);
+    }
+    if (c == '$' && !afterName) {
+      return dollarQuotedEnd(sql, start);
+    }
+    if ((c != 'E' && c != 'e')
+        || start + 1 >= sql.length()
+        || sql.charAt(start + 1) != '\''
+        || afterName) {
+      return -1;
+    }
+    return escapeStringEnd(sql, start + 2);
+  }
+
+  private static int nestedCommentEnd(String sql, int start) {
+    int depth = 0;
+    int i = start;
+    while (i < sql.length()) {
+      if (sql.startsWith("/*", i)) {
+        depth++;
+        i += 2;
+      } else if (sql.startsWith("*/", i)) {
+        i += 2;
+        if (--depth == 0) {
+          return i;
+        }
+      } else {
+        i++;
+      }
+    }
+    return sql.length();
+  }
+
+  private static int dollarQuotedEnd(String sql, int start) {
+    int i = start + 1;
+    if (i < sql.length() && (Character.isLetter(sql.charAt(i)) || sql.charAt(i) == '_')) {
+      while (i < sql.length() && isNamePart(sql.charAt(i)) && sql.charAt(i) != '$') {
+        i++;
+      }
+    }
+    if (i >= sql.length()
+        || sql.charAt(i) != '$'
+        || (i == start + 1 && sql.startsWith("$${", start))) {
+      return -1;
+    }
+    String delimiter = sql.substring(start, i + 1);
+    int end = sql.indexOf(delimiter, i + 1);
+    return end < 0 ? sql.length() : end + delimiter.length();
+  }
+
+  private static int escapeStringEnd(String sql, int from) {
+    int i = from;
+    while (i < sql.length()) {
+      char d = sql.charAt(i);
+      if (d == '\\') {
+        i += 2;
+      } else if (d == '\'' && i + 1 < sql.length() && sql.charAt(i + 1) == '\'') {
+        i += 2;
+      } else if (d == '\'') {
+        return i + 1;
+      } else {
+        i++;
+      }
+    }
+    return sql.length();
+  }
+
+  private static boolean isNamePart(char c) {
+    return Character.isLetterOrDigit(c) || c == '_' || c == '$';
+  }
+
+  /**
+   * An enum and a bit string are sent untyped ({@code OTHER}) so the server takes the column's
+   * type: pgjdbc would bind them as {@code varchar} and {@code boolean}.
+   */
+  @Override
+  public void bindHookValue(
+      PreparedStatement statement, int index, Object value, int jdbcType, String typeName)
+      throws SQLException {
+    if (isEnum(jdbcType, typeName) || isBitString(typeName)) {
+      statement.setObject(index, value, Types.OTHER);
+    } else {
+      DatabaseEngine.super.bindHookValue(statement, index, value, jdbcType, typeName);
+    }
+  }
+
+  /** The names pgjdbc reports for character columns; any other {@code VARCHAR} is an enum. */
+  private static final Set<String> TEXT_TYPES = Set.of("varchar", "text", "bpchar", "char", "name");
+
+  private static boolean isEnum(int sqlType, String typeName) {
+    return sqlType == Types.VARCHAR
+        && typeName != null
+        && !TEXT_TYPES.contains(typeName.toLowerCase(Locale.ROOT));
+  }
+
+  private static boolean isBitString(String typeName) {
+    return "bit".equalsIgnoreCase(typeName) || "varbit".equalsIgnoreCase(typeName);
+  }
+
+  private static boolean isTimestampTz(String typeName) {
+    return "timestamptz".equalsIgnoreCase(typeName);
   }
 
   private static String single(Connection connection, String sql) throws SQLException {

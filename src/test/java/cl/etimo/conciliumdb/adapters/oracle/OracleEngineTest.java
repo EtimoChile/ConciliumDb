@@ -366,4 +366,23 @@ class OracleEngineTest {
     // When / Then
     assertThat(engine.read(rows, 1, ora("NUMBER"))).isEqualTo(new BigDecimal("1.50"));
   }
+
+  @Test
+  void errorsAreNamedInAnyMessageLanguageWithoutRowValues() {
+    // Spec: README.md > Errors, repeatability and observability
+    // Given messages as Oracle 23 writes them, the second line quoting a value
+    SQLException unique =
+        new SQLException(
+            "ORA-00001: Se ha violado la restriccion unica (HR.ONE_V) para la tabla HR.T\n"
+                + "ORA-03301: ya existe la fila con los valores de columna (V:'Zulema.x')",
+            "23000",
+            1);
+    SQLException nulls =
+        new SQLException("ORA-01400: cannot insert NULL into (\"HR\".\"T\".\"V\")", "23000", 1400);
+    SQLException other = new SQLException("ORA-01722: invalid number (a.b)", "42000", 1722);
+    // When / Then
+    assertThat(engine.errorSubject(unique)).contains("constraint HR.ONE_V");
+    assertThat(engine.errorSubject(nulls)).contains("column \"HR\".\"T\".\"V\"");
+    assertThat(engine.errorSubject(other)).isEmpty();
+  }
 }

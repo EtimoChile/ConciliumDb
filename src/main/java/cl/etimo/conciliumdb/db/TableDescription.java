@@ -25,6 +25,13 @@ public record TableDescription(
     return columns.stream().filter(c -> c.name().equals(name)).findFirst();
   }
 
+  /** How the database generates the values of an identity column, if it is one. */
+  public enum Identity {
+    NONE,
+    BY_DEFAULT,
+    ALWAYS
+  }
+
   /**
    * A column.
    *
@@ -36,6 +43,7 @@ public record TableDescription(
    *     column must be excluded
    * @param keyUnsupported why it cannot be a key column (README.md > "Key order"), or {@code null}
    *     when it can
+   * @param identity whether it is an identity column, and of which kind
    */
   public record Column(
       String name,
@@ -43,5 +51,23 @@ public record TableDescription(
       boolean nullable,
       boolean generated,
       String unsupported,
-      String keyUnsupported) {}
+      String keyUnsupported,
+      Identity identity) {
+
+    /** A column that is not an identity column. */
+    public Column(
+        String name,
+        ColumnType type,
+        boolean nullable,
+        boolean generated,
+        String unsupported,
+        String keyUnsupported) {
+      this(name, type, nullable, generated, unsupported, keyUnsupported, Identity.NONE);
+    }
+
+    /** This column as an identity column of the given kind. */
+    public Column withIdentity(Identity kind) {
+      return new Column(name, type, nullable, generated, unsupported, keyUnsupported, kind);
+    }
+  }
 }

@@ -1,11 +1,11 @@
 package cl.etimo.conciliumdb.db;
 
 import cl.etimo.conciliumdb.core.ColumnType;
+import cl.etimo.conciliumdb.core.Lob;
 import cl.etimo.conciliumdb.core.ValueException;
 import java.io.ByteArrayInputStream;
 import java.io.StringReader;
 import java.math.BigDecimal;
-import java.sql.Blob;
 import java.sql.Connection;
 import java.sql.PreparedStatement;
 import java.sql.ResultSet;
@@ -14,9 +14,11 @@ import java.sql.Types;
 import java.time.Instant;
 import java.time.LocalDate;
 import java.time.LocalDateTime;
+import java.time.LocalTime;
 import java.time.OffsetDateTime;
 import java.time.ZoneOffset;
 import java.util.Comparator;
+import java.util.List;
 import java.util.Optional;
 
 /**
@@ -65,7 +67,8 @@ public interface DatabaseEngine {
    */
   default Object read(ResultSet rows, int index, ColumnType type) throws SQLException {
     return switch (type.family()) {
-      case TEXT, ENGINE_SPECIFIC -> rows.getString(index);
+      case TEXT -> type.lob() ? JdbcLob.of(rows.getClob(index)) : rows.getString(index);
+      case ENGINE_SPECIFIC -> rows.getString(index);
       case EXACT_NUMBER -> rows.getBigDecimal(index);
       case FLOATING_POINT -> {
         double value = type.single() ? rows.getFloat(index) : rows.getDouble(index);
@@ -81,20 +84,7 @@ public interface DatabaseEngine {
           Optional.ofNullable(rows.getObject(index, OffsetDateTime.class))
               .map(OffsetDateTime::toInstant)
               .orElse(null);
-      case BINARY -> {
-        if (!type.lob()) {
-          yield rows.getBytes(index);
-        }
-        Blob blob = rows.getBlob(index);
-        if (blob == null) {
-          yield null;
-        }
-        try {
-          yield blob.getBytes(1, Math.toIntExact(blob.length()));
-        } finally {
-          blob.free();
-        }
-      }
+      case BINARY -> type.lob() ? JdbcLob.of(rows.getBlob(index)) : rows.getBytes(index);
       case BOOLEAN -> {
         boolean value = rows.getBoolean(index);
         yield rows.wasNull() ? null : value;
@@ -116,6 +106,16 @@ public interface DatabaseEngine {
       throws SQLException {
     if (value == null) {
       statement.setNull(index, type.sqlType());
+      return;
+    }
+    if (value instanceof Lob lob) {
+      if (lob.binary()) {
+        statement.setBinaryStream(index, lob.bytes(), lob.length());
+      } else if (type.sqlType() == Types.NCLOB) {
+        statement.setNCharacterStream(index, lob.characters(), lob.length());
+      } else {
+        statement.setCharacterStream(index, lob.characters(), lob.length());
+      }
       return;
     }
     switch (type.family()) {
@@ -192,4 +192,105 @@ public interface DatabaseEngine {
    * {@code select}, which starts with {@code SELECT } (DEC-017).
    */
   String withHint(String select, String hint);
+
+  /**
+   * The condition that matches a key column holding the value bound to its placeholder, as the
+   * target read it (DEC-008). Defaults to equality with {@link #placeholder}.
+   */
+  default String keyMatches(ColumnType type, String quotedColumn) {
+    return quotedColumn + " = " + placeholder(type);
+  }
+
+  /**
+   * Whether an insert can give a value to a {@code GENERATED ALWAYS} identity column, with {@link
+   * #insertClause}. Defaults to false.
+   */
+  default boolean writesAlwaysIdentity() {
+    return false;
+  }
+
+  /**
+   * What goes between the column list and {@code VALUES} of an insert of {@code columns} ({@code
+   * OVERRIDING SYSTEM VALUE}). Defaults to nothing.
+   */
+  default String insertClause(List<TableDescription.Column> columns) {
+    return "";
+  }
+
+  /**
+   * Starts on {@code connection} the read-only transaction that gives every table of a step one
+   * snapshot (DEC-008). Defaults to {@code REPEATABLE READ}, read-only.
+   */
+  default void beginSnapshot(Connection connection) throws SQLException {
+    connection.setTransactionIsolation(Connection.TRANSACTION_REPEATABLE_READ);
+    connection.setReadOnly(true);
+    connection.setAutoCommit(false);
+  }
+
+  /**
+   * Whether {@code e} means that a snapshot cannot read a table because its definition changed
+   * moments before the snapshot began, so that a later snapshot can.
+   */
+  default boolean snapshotTooEarly(SQLException e) {
+    return false;
+  }
+
+  /**
+   * The names of the constraint or column that the error is about, or empty. Only names are
+   * returned, never the driver's message, which may quote row values.
+   */
+  default Optional<String> errorSubject(SQLException e) {
+    return Optional.empty();
+  }
+
+  /**
+   * Whether the driver's message for this error speaks of the statement and its objects only, so it
+   * can be shown without revealing row values. Defaults to false.
+   */
+  default boolean errorMessageIsSafe(SQLException e) {
+    return false;
+  }
+
+  /**
+   * Reads column {@code column} of the current row for a hook variable (DEC-009, InitiumDb
+   * DEC-020). Dates, times and timestamps without time zone are read free of the JVM's time zone;
+   * anything else as the driver's own object.
+   */
+  default Object hookValue(ResultSet rows, int column) throws SQLException {
+    return switch (rows.getMetaData().getColumnType(column)) {
+      case Types.DATE -> rows.getObject(column, LocalDate.class);
+      // java.sql.Time keeps only milliseconds
+      case Types.TIME -> rows.getObject(column, LocalTime.class);
+      case Types.TIMESTAMP -> rows.getObject(column, LocalDateTime.class);
+      default -> rows.getObject(column);
+    };
+  }
+
+  /**
+   * Writes a non-null hook variable as an SQL literal of this engine, or empty when its type has no
+   * supported literal. Defaults to {@link SqlLiterals#standard}.
+   */
+  default Optional<String> literal(Object value, int jdbcType, String typeName) {
+    return SqlLiterals.standard(value, jdbcType);
+  }
+
+  /**
+   * The index after an engine-specific quoted section starting at {@code start} of a hook
+   * statement, or {@code -1} when none starts there; variable references inside it are left as
+   * written. Standard {@code '...'} and {@code "..."} are handled by the caller.
+   */
+  default int quotedSectionEnd(String sql, int start) {
+    return -1;
+  }
+
+  /** Binds a hook variable, {@code null} included, with the type of the column it came from. */
+  default void bindHookValue(
+      PreparedStatement statement, int index, Object value, int jdbcType, String typeName)
+      throws SQLException {
+    if (value == null) {
+      statement.setNull(index, jdbcType);
+    } else {
+      statement.setObject(index, value);
+    }
+  }
 }
