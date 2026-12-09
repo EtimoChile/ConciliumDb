@@ -3,7 +3,9 @@ package cl.etimo.conciliumdb;
 import static org.assertj.core.api.Assertions.assertThat;
 
 import cl.etimo.conciliumdb.cli.CdbCrypt;
+import cl.etimo.conciliumdb.cli.CdbDiff;
 import cl.etimo.conciliumdb.cli.CdbInit;
+import cl.etimo.conciliumdb.cli.CdbSync;
 import java.nio.file.Path;
 import java.util.Map;
 import java.util.stream.Stream;
@@ -20,7 +22,9 @@ class CommandLineTest {
   static Stream<Arguments> commands() {
     return Stream.of(
         Arguments.of("cdb-init", (CliRun.Entry) CdbInit::run),
-        Arguments.of("cdb-crypt", (CliRun.Entry) CdbCrypt::run));
+        Arguments.of("cdb-crypt", (CliRun.Entry) CdbCrypt::run),
+        Arguments.of("cdb-diff", (CliRun.Entry) CdbDiff::run),
+        Arguments.of("cdb-sync", (CliRun.Entry) CdbSync::run));
   }
 
   @ParameterizedTest(name = "{0}")

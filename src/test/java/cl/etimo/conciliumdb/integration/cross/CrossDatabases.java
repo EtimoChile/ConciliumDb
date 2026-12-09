@@ -10,6 +10,7 @@ import cl.etimo.conciliumdb.db.DatabaseEngine;
 import cl.etimo.conciliumdb.db.ReadQuery;
 import cl.etimo.conciliumdb.db.oracle.OracleEngine;
 import cl.etimo.conciliumdb.db.postgresql.PostgresqlEngine;
+import cl.etimo.conciliumdb.integration.ApplyFixture;
 import java.sql.Connection;
 import java.sql.DriverManager;
 import java.sql.PreparedStatement;
@@ -53,6 +54,8 @@ final class CrossDatabases {
 
   private static Database oracle;
   private static Database postgresql;
+  private static ApplyFixture.Server oracleServer;
+  private static ApplyFixture.Server postgresqlServer;
 
   private CrossDatabases() {}
 
@@ -63,6 +66,9 @@ final class CrossDatabases {
           new OracleContainer("gvenzl/oracle-free:23-slim-faststart")
               .withStartupTimeout(Duration.ofMinutes(5));
       container.start();
+      oracleServer =
+          new ApplyFixture.Server(
+              "oracle", container.getJdbcUrl(), container.getUsername(), container.getPassword());
       oracle =
           new Database(
               "Oracle",
@@ -78,6 +84,12 @@ final class CrossDatabases {
     if (postgresql == null) {
       PostgreSQLContainer container = new PostgreSQLContainer("postgres:17-alpine");
       container.start();
+      postgresqlServer =
+          new ApplyFixture.Server(
+              "postgresql",
+              container.getJdbcUrl(),
+              container.getUsername(),
+              container.getPassword());
       postgresql =
           new Database(
               "PostgreSQL",
@@ -87,6 +99,16 @@ final class CrossDatabases {
               "integer");
     }
     return postgresql;
+  }
+
+  static ApplyFixture.Server oracleServer() throws SQLException {
+    oracle();
+    return oracleServer;
+  }
+
+  static ApplyFixture.Server postgresqlServer() throws SQLException {
+    postgresql();
+    return postgresqlServer;
   }
 
   /** Creates a table with a row number and a column {@code V} of type {@code declared}. */
