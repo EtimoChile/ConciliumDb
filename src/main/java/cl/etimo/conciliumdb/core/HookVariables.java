@@ -73,9 +73,9 @@ public final class HookVariables {
 
   /**
    * Runs a {@code cdb:set} query, which must return exactly one row, and stores each column under
-   * its label. Returns the names set, upper-cased.
+   * its label. Returns how many it set: a label can be built from a value, so it is never reported.
    */
-  public List<String> set(Connection connection, String query) throws SQLException {
+  public int set(Connection connection, String query) throws SQLException {
     Expanded expanded = expand(query);
     try (java.sql.Statement statement = statement(connection, expanded);
         ResultSet rows = executeQuery(statement, expanded)) {
@@ -84,7 +84,6 @@ public final class HookVariables {
       }
       ResultSetMetaData meta = rows.getMetaData();
       Map<String, Variable> row = new HashMap<>();
-      List<String> names = new ArrayList<>();
       for (int column = 1; column <= meta.getColumnCount(); column++) {
         String label = meta.getColumnLabel(column);
         if (label == null || !NAME.matcher(label).matches()) {
@@ -97,7 +96,8 @@ public final class HookVariables {
         }
         String name = label.toUpperCase(Locale.ROOT);
         if (row.containsKey(name)) {
-          throw new ConciliumDbException("cdb:set query sets variable " + name + " twice.");
+          throw new ConciliumDbException(
+              "cdb:set column " + column + " has the same variable name as an earlier column.");
         }
         row.put(
             name,
@@ -105,13 +105,12 @@ public final class HookVariables {
                 engine.hookValue(rows, column),
                 meta.getColumnType(column),
                 meta.getColumnTypeName(column)));
-        names.add(name);
       }
       if (rows.next()) {
         throw new ConciliumDbException("the query returned more than one row.");
       }
       values.putAll(row);
-      return names;
+      return row.size();
     }
   }
 

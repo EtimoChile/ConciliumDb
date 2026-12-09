@@ -48,7 +48,7 @@ class HookVariablesTest {
     assertThat(db.targetRows("SELECT N, T FROM LOG ORDER BY N"))
         .containsExactly("1|ran", "41|o'brien");
     assertThat(run.out())
-        .contains("pre hook: set LOG_TABLE, WHO")
+        .contains("pre hook: set 2 variable(s)")
         .contains("post hook: 2 of 3 statement(s) run in ")
         .doesNotContain("brien");
   }

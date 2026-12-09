@@ -253,4 +253,35 @@ class ApplyTest {
     assertThat(run.err()).contains("cdb:set column 1").contains("alias").doesNotContain("Zulema");
     assertThat(run.out()).doesNotContainIgnoringCase("Zulema");
   }
+
+  @Test
+  void anAliasBuiltFromAValueIsNotPrinted() {
+    // Spec: README.md > SQL hooks (variable values are never printed)
+    // Given
+    db.preHook("-- cdb:set SELECT 'Zulema' AS secret\n-- cdb:set SELECT 1 AS \"$${secret}\"\n");
+
+    // When
+    CliRun run = db.sync();
+
+    // Then
+    assertThat(run.exitCode()).as(run.err()).isZero();
+    assertThat(run.out()).contains("set 1 variable(s)").doesNotContainIgnoringCase("Zulema");
+  }
+
+  @Test
+  void aRepeatedAliasBuiltFromAValueIsNotPrinted() {
+    // Spec: README.md > SQL hooks (variable values are never printed)
+    // Given
+    db.preHook(
+        "-- cdb:set SELECT 'Zulema' AS secret\n"
+            + "-- cdb:set SELECT 1 AS \"$${secret}\", 2 AS \"$${secret}\"\n");
+
+    // When
+    CliRun run = db.sync();
+
+    // Then
+    assertThat(run.exitCode()).isEqualTo(1);
+    assertThat(run.err()).contains("cdb:set column 2").doesNotContainIgnoringCase("Zulema");
+    assertThat(run.out()).doesNotContainIgnoringCase("Zulema");
+  }
 }

@@ -52,8 +52,8 @@ final class Hooks {
       if (hook.assignment()) {
         String where = label + " cdb:set after statement " + position;
         try {
-          List<String> names = variables.set(connection, hook.sql());
-          out.println("  " + label + ": set " + String.join(", ", names));
+          int count = variables.set(connection, hook.sql());
+          out.println("  " + label + ": set " + count + " variable(s)");
         } catch (SQLException e) {
           throw failed(where, engine, variables.expand(hook.sql()), e);
         } catch (ConciliumDbException e) {
