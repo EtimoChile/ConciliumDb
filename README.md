@@ -411,7 +411,7 @@ Each engine is a profile behind the engine contract: key order (`ORDER BY` expre
 
 Decided, and not available yet:
 
-- **Limits on the number of changes.** Before the first commit of a step, a read-only pass counts the inserts, updates and deletes it would apply, inside the step's snapshot. If a count exceeds its limit (absolute, or a percentage of the target's rows) the step fails with its target untouched; protected environments may carry a default limit. The pass reads both sides twice, so an option in `job.yml` turns it off once the job is trusted. Earlier steps stay committed (DEC-028).
+- **Limits on the number of changes.** Before a step writes anything, a read-only pass counts the inserts, updates and deletes it would apply, inside the step's snapshot. If a count exceeds its limit (absolute, or a percentage of the target's rows) the step fails with its target untouched; protected environments may carry a default limit. The pass reads both sides twice, so an option in `job.yml` turns it off once the job is trusted. Earlier steps stay committed (DEC-028).
 - **Per-column declared conversions.** A time zone between timestamps with and without one and a value map between a boolean and text (`'Y'`/`'N'`) first; an encoding between binary and text later. A value outside the map fails the table (DEC-027).
 - **Optional `cdb-diff` report file** with the keys and column names of each difference, never values. Off by default and written only to a path the user names. Keys may be personal data, so the file needs the protection of the data it describes (DEC-024).
 
