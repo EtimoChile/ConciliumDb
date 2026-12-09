@@ -400,6 +400,23 @@ protected: true
   ```
 
   The check runs for every transfer before anything is written; `cdb-diff` does not need the marker.
+
+  **PostgreSQL.** The marker is read from the schema named after the connected user, not from `public` and not through `search_path`. For a user `app`:
+
+  ```sql
+  CREATE SCHEMA IF NOT EXISTS app AUTHORIZATION app;
+  CREATE TABLE app.CDB_UNPROTECTED (ENVIRONMENT VARCHAR(100) NOT NULL);
+  INSERT INTO app.CDB_UNPROTECTED VALUES ('qa');
+  GRANT SELECT ON app.CDB_UNPROTECTED TO app;
+  ```
+
+  Creating that schema can change where unqualified names resolve: under the default `search_path` (`"$user", public`) the new schema comes first, so a job that declares no `schema` would no longer find tables that live in `public`. If the user had no schema of its own, keep the previous resolution in the same operation, for example:
+
+  ```sql
+  ALTER ROLE app SET search_path TO public;
+  ```
+
+  This applies to sessions opened afterwards, and also affects other applications that connect as that user. Declaring `schema` in the tables file fixes the table lookup alone; unqualified names in hooks still follow `search_path`.
 - **A protected environment or database always limits the changes**, even without `limits:` (also one protected only by `CDB_PROTECTED`, or by a missing marker): each kind that neither the table nor the environment declares is limited to 10% for deletes and 50% for inserts and updates. A first load into an empty target, or a table that legitimately changes more, needs `unlimited` for that kind, in the table or in the environment's `limits`. An environment that is not protected has no limit unless a table declares one.
 - The recommended practice for protected targets is to run `cdb-diff` first and review its counts, then `cdb-sync` with `--confirm`, and to use an account that holds only the privileges of the job (`DELETE` only on tables with `delete: true`).
 
