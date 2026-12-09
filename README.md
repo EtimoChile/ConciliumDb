@@ -464,7 +464,7 @@ Each engine is a profile behind the engine contract: key order (`ORDER BY` expre
 Decided, and not available yet:
 
 - **Per-column declared conversions.** A time zone between timestamps with and without one and a value map between a boolean and text (`'Y'`/`'N'`) first; an encoding between binary and text later. A value outside the map fails the table (DEC-027).
-- **Optional `cdb-diff` report file** with the table, the kind of difference, the row position and the names of the differing columns, never values or keys. Off by default and written only to a path the user names. The file still describes real rows, so it needs the protection of the data it describes (DEC-024).
+- **Optional `cdb-diff` report file** with the table, the kind of difference, the key of the row and the names of the differing columns, and no other values. Off by default and written only to a path the user names. Keys can be personal data, so the file needs the protection of the data it describes (DEC-024).
 
 Decided against for now, to be revisited with a real case:
 
