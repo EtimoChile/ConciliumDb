@@ -9,6 +9,10 @@ import java.io.UncheckedIOException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.sql.Connection;
+import java.sql.DriverManager;
+import java.sql.SQLException;
+import java.sql.Statement;
 import java.util.Map;
 
 /**
@@ -38,12 +42,30 @@ public final class ApplyFixture {
     }
     this.env =
         Map.of("CDB_CREDENTIAL_SRC", source.password(), "CDB_CREDENTIAL_TGT", target.password());
+    release(target);
     write(job.resolve("job.yml"), "version: 1\ntransfers:\n  - source: SRC\n    target: TGT\n");
     write(
         config.resolve("it.yml"),
         "version: 1\nenvironment: it\ndatabases:\n"
             + database("SRC", source)
             + database("TGT", target));
+  }
+
+  /** Gives the disposable target its unprotection marker for {@code it} (DEC-031). */
+  private static void release(Server server) {
+    try (Connection connection =
+            DriverManager.getConnection(server.jdbcUrl(), server.username(), server.password());
+        Statement statement = connection.createStatement()) {
+      try {
+        statement.execute("CREATE TABLE CDB_UNPROTECTED (ENVIRONMENT VARCHAR(100))");
+      } catch (SQLException e) {
+        // already there from an earlier test
+      }
+      statement.execute("DELETE FROM CDB_UNPROTECTED");
+      statement.execute("INSERT INTO CDB_UNPROTECTED VALUES ('it')");
+    } catch (SQLException e) {
+      throw new IllegalStateException(e);
+    }
   }
 
   private static String database(String alias, Server server) {
@@ -73,12 +95,7 @@ public final class ApplyFixture {
     String[] args = {
       "--job", job.toString(), "--environment", "it", "--config-dir", config.toString()
     };
-    if (sync) {
-      // the disposable databases carry no unprotection marker (DEC-031)
-      args = java.util.Arrays.copyOf(args, args.length + 2);
-      args[args.length - 2] = "--confirm";
-      args[args.length - 1] = "it";
-    }
+
     ByteArrayOutputStream out = new ByteArrayOutputStream();
     ByteArrayOutputStream err = new ByteArrayOutputStream();
     try (PrintStream o = new PrintStream(out, true, StandardCharsets.UTF_8);

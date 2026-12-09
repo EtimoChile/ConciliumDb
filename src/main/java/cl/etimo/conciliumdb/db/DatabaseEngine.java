@@ -45,19 +45,38 @@ public interface DatabaseEngine {
   String UNPROTECTION_TABLE = "CDB_UNPROTECTED";
 
   /**
-   * The environment name held by the single row of {@link #UNPROTECTION_TABLE} (DEC-031), read with
-   * standard SQL that every supported engine resolves in the connected user's schema. Empty when
-   * the table does not exist, the user cannot see it, it cannot be read, or it does not hold
-   * exactly one row: in every such case the database stays protected. Never writes.
+   * The schema that holds {@link #UNPROTECTION_TABLE}: the one of the connected user, never a
+   * search path that could reach another user's table (DEC-031). Defaults to the session's schema.
+   */
+  default String markerSchema(Connection connection) throws SQLException {
+    return connection.getSchema();
+  }
+
+  /**
+   * The environment name held by the single row of {@link #UNPROTECTION_TABLE} in {@link
+   * #markerSchema}, read with standard SQL (DEC-031). Empty when the table does not exist, the user
+   * cannot see it, it cannot be read, or it does not hold exactly one row: in every such case the
+   * database stays protected. Never writes.
    */
   default Optional<String> unprotectionMarker(Connection connection) {
-    try (Statement statement = connection.createStatement();
-        ResultSet rows = statement.executeQuery("SELECT ENVIRONMENT FROM " + UNPROTECTION_TABLE)) {
-      if (!rows.next()) {
+    try {
+      String schema = markerSchema(connection);
+      if (schema == null) {
         return Optional.empty();
       }
-      String environment = rows.getString(1);
-      return rows.next() ? Optional.empty() : Optional.ofNullable(environment);
+      try (Statement statement = connection.createStatement();
+          ResultSet rows =
+              statement.executeQuery(
+                  "SELECT ENVIRONMENT FROM "
+                      + ReadQuery.quote(schema)
+                      + "."
+                      + UNPROTECTION_TABLE)) {
+        if (!rows.next()) {
+          return Optional.empty();
+        }
+        String environment = rows.getString(1);
+        return rows.next() ? Optional.empty() : Optional.ofNullable(environment);
+      }
     } catch (SQLException e) {
       return Optional.empty();
     }
