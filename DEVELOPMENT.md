@@ -74,7 +74,7 @@ variables) and SQL literals follow InitiumDb's specification and are ported
 from its code base, renaming the prefixes (`idb` → `cdb`, `IDB_` → `CDB_`).
 The key order (`db/KeyOrder` in InitiumDb, DEC-027 there) is the starting point
 of the merge comparator. Fixes found in either project should be considered for
-the other; extracting a shared library is an open question (PEND-007).
+the other by hand: the projects do not share a library (DEC-023).
 
 ## Credential providers
 
