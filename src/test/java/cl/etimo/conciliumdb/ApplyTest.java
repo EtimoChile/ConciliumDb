@@ -238,4 +238,19 @@ class ApplyTest {
     assertThat(run.err()).contains("key column 'ID' is computed by the target");
     assertThat(db.targetRows("SELECT ID FROM CALC")).isEmpty();
   }
+
+  @Test
+  void anUnaliasedSetColumnFailsWithoutPrintingTheValueItsLabelHolds() {
+    // Spec: README.md > SQL hooks (variable values are never printed)
+    // Given
+    db.preHook("-- cdb:set SELECT 'Zulema' AS secret\n-- cdb:set SELECT ${secret}\n");
+
+    // When
+    CliRun run = db.sync();
+
+    // Then
+    assertThat(run.exitCode()).isEqualTo(1);
+    assertThat(run.err()).contains("cdb:set column 1").contains("alias").doesNotContain("Zulema");
+    assertThat(run.out()).doesNotContainIgnoringCase("Zulema");
+  }
 }

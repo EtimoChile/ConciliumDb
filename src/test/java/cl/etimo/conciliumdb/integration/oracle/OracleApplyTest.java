@@ -287,4 +287,25 @@ class OracleApplyTest {
     assertThat(sync.exitCode()).as(sync.err()).isZero();
     assertThat(column("SELECT V FROM QQ_LOG")).containsExactly("It's; here");
   }
+
+  @Test
+  void anUnaliasedSetColumnDoesNotPrintTheValueItsLabelHolds() throws SQLException {
+    // Spec: README.md > SQL hooks (variable values are never printed)
+    // Given
+    execute(
+        "CREATE TABLE LBL_S (ID NUMBER PRIMARY KEY)", "CREATE TABLE LBL_T (ID NUMBER PRIMARY KEY)");
+    ApplyFixture job =
+        job()
+            .tables(pair("LBL", ""))
+            .preHook(
+                "-- cdb:set SELECT 'Zulema' AS secret FROM dual\n"
+                    + "-- cdb:set SELECT ${secret} FROM dual\n");
+
+    // When
+    ApplyFixture.Run sync = job.sync();
+
+    // Then
+    assertThat(sync.exitCode()).isEqualTo(1);
+    assertThat(sync.err()).contains("cdb:set column 1").doesNotContainIgnoringCase("Zulema");
+  }
 }

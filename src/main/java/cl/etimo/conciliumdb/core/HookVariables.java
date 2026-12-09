@@ -88,12 +88,11 @@ public final class HookVariables {
       for (int column = 1; column <= meta.getColumnCount(); column++) {
         String label = meta.getColumnLabel(column);
         if (label == null || !NAME.matcher(label).matches()) {
+          // a label may be the expression itself, with a variable's value written in it
           throw new ConciliumDbException(
               "cdb:set column "
                   + column
-                  + " is labeled '"
-                  + label
-                  + "', which is not a valid variable name; give it an alias such as"
+                  + " is not labeled with a valid variable name; give it an alias such as"
                   + " max(id) AS max_id.");
         }
         String name = label.toUpperCase(Locale.ROOT);
