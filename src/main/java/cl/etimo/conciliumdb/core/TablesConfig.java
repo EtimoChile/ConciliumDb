@@ -53,7 +53,8 @@ public record TablesConfig(
       List<String> key,
       boolean delete,
       Map<String, String> columns,
-      List<String> exclude) {}
+      List<String> exclude,
+      Limits limits) {}
 
   private static final Set<String> ROOT_FIELDS = Set.of("source", "target", "tables");
   private static final Set<String> TABLE_FIELDS =
@@ -67,7 +68,8 @@ public record TablesConfig(
           "key",
           "delete",
           "columns",
-          "exclude");
+          "exclude",
+          "limits");
 
   /** Loads and checks a tables file; fails naming the file and the problem. */
   public static TablesConfig load(Path file) {
@@ -125,7 +127,8 @@ public record TablesConfig(
         node.has("key") ? key : null,
         YamlFiles.optionalBoolean(node, "delete", file),
         columns,
-        names(node, "exclude", file));
+        names(node, "exclude", file),
+        node.has("limits") ? Limits.parse(node.get("limits"), file) : Limits.NONE);
   }
 
   private static List<String> names(ObjectNode node, String field, Path file) {

@@ -18,9 +18,19 @@ import java.util.Map;
  *
  * @param protectedEnvironment whether the file declares {@code protected: true}, or, for the
  *     {@value #PREFIX} variables, {@code CDB_PROTECTED} is {@code true}
+ * @param limits the default limits of a protected environment file (DEC-028); none otherwise
  */
 public record EnvironmentConfig(
-    String environment, Map<String, DatabaseSettings> databases, boolean protectedEnvironment) {
+    String environment,
+    Map<String, DatabaseSettings> databases,
+    boolean protectedEnvironment,
+    Limits limits) {
+
+  /** An environment without default limits. */
+  public EnvironmentConfig(
+      String environment, Map<String, DatabaseSettings> databases, boolean protectedEnvironment) {
+    this(environment, databases, protectedEnvironment, Limits.NONE);
+  }
 
   /** Prefix of the variables of the target aliases, and of the source aliases of the same one. */
   public static final String PREFIX = "CDB_";
@@ -61,6 +71,17 @@ public record EnvironmentConfig(
     return prefix + alias + "_" + field;
   }
 
+  /**
+   * The limits of a table that declares none: those of the environment file, and for each kind it
+   * does not declare, {@link Limits#PROTECTED_DEFAULT} when the environment is protected or the
+   * target database has no unprotection marker (DEC-031).
+   */
+  public Limits defaultLimits(boolean unmarkedDatabase) {
+    return protectedEnvironment || unmarkedDatabase
+        ? limits.over(Limits.PROTECTED_DEFAULT)
+        : limits;
+  }
+
   /** Returns the settings of an alias or fails naming the alias and environment. */
   public DatabaseSettings database(String alias) {
     DatabaseSettings settings = databases.get(alias);
@@ -83,7 +104,11 @@ public record EnvironmentConfig(
       String prefix) {
     Map<String, Map<String, String>> raw = new LinkedHashMap<>();
     boolean fileExists = Files.exists(file);
-    boolean fileProtected = fileExists && readFile(file, expectedEnvironment, raw);
+    FileSettings settings =
+        fileExists
+            ? readFile(file, expectedEnvironment, raw)
+            : new FileSettings(false, Limits.NONE);
+    boolean fileProtected = settings.isProtected();
     for (String alias : aliases) {
       Names.require(alias, "database alias", "the job");
       raw.computeIfAbsent(alias, k -> new LinkedHashMap<>());
@@ -105,7 +130,10 @@ public record EnvironmentConfig(
     }
     boolean variableProtected = PREFIX.equals(prefix) && protectedVariable(env);
     return new EnvironmentConfig(
-        expectedEnvironment, Map.copyOf(result), fileProtected || variableProtected);
+        expectedEnvironment,
+        Map.copyOf(result),
+        fileProtected || variableProtected,
+        settings.limits());
   }
 
   private static boolean protectedVariable(Map<String, String> env) {
@@ -142,8 +170,11 @@ public record EnvironmentConfig(
         engine, fields.get("URL"), fields.get("USER"), fields.getOrDefault("CREDENTIAL", alias));
   }
 
-  /** Reads the file into {@code raw}; returns whether it declares {@code protected: true}. */
-  private static boolean readFile(
+  /** What the file declares besides its databases. */
+  private record FileSettings(boolean isProtected, Limits limits) {}
+
+  /** Reads the file into {@code raw}; returns whether it is protected and its default limits. */
+  private static FileSettings readFile(
       Path file, String expectedEnvironment, Map<String, Map<String, String>> raw) {
     ObjectNode root = YamlFiles.readObject(file, "Environment file");
     YamlFiles.requireVersion(root, file);
@@ -159,9 +190,21 @@ public record EnvironmentConfig(
               + "'.");
     }
     boolean isProtected = YamlFiles.optionalBoolean(root, "protected", file);
+    Limits limits = Limits.NONE;
+    if (root.has("limits")) {
+      if (!isProtected) {
+        throw new ConciliumDbException(
+            "'limits' in "
+                + file
+                + " needs 'protected: true': it sets the defaults of a"
+                + " protected environment.");
+      }
+      limits = Limits.parse(root.get("limits"), file);
+    }
+    FileSettings settings = new FileSettings(isProtected, limits);
     JsonNode databases = root.get("databases");
     if (databases == null || databases.isNull()) {
-      return isProtected;
+      return settings;
     }
     if (!(databases instanceof ObjectNode)) {
       throw new ConciliumDbException("'databases' in " + file + " must be a mapping.");
@@ -184,7 +227,7 @@ public record EnvironmentConfig(
       }
       raw.put(entry.getKey(), fields);
     }
-    return isProtected;
+    return settings;
   }
 
   private static void put(Map<String, String> fields, String name, String value) {

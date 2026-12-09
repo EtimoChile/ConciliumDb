@@ -262,4 +262,40 @@ class PostgresqlEngineTest {
     assertThat(engine.errorSubject(value)).isEmpty();
     assertThat(engine.errorSubject(plain)).isEmpty();
   }
+
+  @Test
+  void unprotectionMarkerIsTheEnvironmentNamedByTheSingleRowOfTheTable() throws SQLException {
+    // Spec: README.md > Protected environments (unprotection marker), DEC-031
+    // Given
+    Connection connection = mock(Connection.class);
+    DatabaseMetaData metadata = mock(DatabaseMetaData.class);
+    when(connection.getMetaData()).thenReturn(metadata);
+    when(metadata.getUserName()).thenReturn("sync_user");
+    Statement statement = mock(Statement.class);
+    ResultSet rows = mock(ResultSet.class);
+    when(connection.createStatement()).thenReturn(statement);
+    // qualified with the user's own schema, so no search path can reach another one
+    when(statement.executeQuery(contains("\"sync_user\".CDB_UNPROTECTED"))).thenReturn(rows);
+    when(rows.next()).thenReturn(true, false);
+    when(rows.getString(1)).thenReturn("qa");
+
+    // When / Then
+    assertThat(new PostgresqlEngine().unprotectionMarker(connection)).contains("qa");
+  }
+
+  @Test
+  void unprotectionMarkerIsAbsentWhenTheTableCannotBeRead() throws SQLException {
+    // Spec: README.md > Protected environments: a missing or invisible table protects
+    // Given
+    Connection connection = mock(Connection.class);
+    DatabaseMetaData metadata = mock(DatabaseMetaData.class);
+    when(connection.getMetaData()).thenReturn(metadata);
+    when(metadata.getUserName()).thenReturn("sync_user");
+    Statement statement = mock(Statement.class);
+    when(connection.createStatement()).thenReturn(statement);
+    when(statement.executeQuery(contains("CDB_UNPROTECTED"))).thenThrow(new SQLException("gone"));
+
+    // When / Then
+    assertThat(new PostgresqlEngine().unprotectionMarker(connection)).isEmpty();
+  }
 }

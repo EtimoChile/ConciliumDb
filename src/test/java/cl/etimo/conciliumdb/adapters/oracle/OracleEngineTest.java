@@ -385,4 +385,36 @@ class OracleEngineTest {
     assertThat(engine.errorSubject(nulls)).contains("column \"HR\".\"T\".\"V\"");
     assertThat(engine.errorSubject(other)).isEmpty();
   }
+
+  @Test
+  void unprotectionMarkerIsTheEnvironmentNamedByTheSingleRowOfTheTable() throws SQLException {
+    // Spec: README.md > Protected environments (unprotection marker), DEC-031
+    // Given
+    Connection connection = mock(Connection.class);
+    when(connection.getSchema()).thenReturn("SYNC_USER");
+    Statement statement = mock(Statement.class);
+    ResultSet rows = mock(ResultSet.class);
+    when(connection.createStatement()).thenReturn(statement);
+    // qualified with the user's own schema, so no search path can reach another one
+    when(statement.executeQuery(contains("\"SYNC_USER\".CDB_UNPROTECTED"))).thenReturn(rows);
+    when(rows.next()).thenReturn(true, false);
+    when(rows.getString(1)).thenReturn("qa");
+
+    // When / Then
+    assertThat(new OracleEngine().unprotectionMarker(connection)).contains("qa");
+  }
+
+  @Test
+  void unprotectionMarkerIsAbsentWhenTheTableCannotBeRead() throws SQLException {
+    // Spec: README.md > Protected environments: a missing or invisible table protects
+    // Given
+    Connection connection = mock(Connection.class);
+    when(connection.getSchema()).thenReturn("SYNC_USER");
+    Statement statement = mock(Statement.class);
+    when(connection.createStatement()).thenReturn(statement);
+    when(statement.executeQuery(contains("CDB_UNPROTECTED"))).thenThrow(new SQLException("gone"));
+
+    // When / Then
+    assertThat(new OracleEngine().unprotectionMarker(connection)).isEmpty();
+  }
 }

@@ -20,7 +20,7 @@ class ProtectedEnvironmentTest {
     db.source("INSERT INTO CUSTOMER VALUES (1)");
     db.tables("tables:\n  - name: CUSTOMER\n");
     db.preHook("INSERT INTO CUSTOMER VALUES (50);");
-    db.environment(true);
+    db.environment("protected: true\nlimits:\n  inserts: unlimited\n");
   }
 
   @AfterEach
@@ -70,5 +70,20 @@ class ProtectedEnvironmentTest {
 
     // Then
     assertThat(run.exitCode()).as(run.err()).isEqualTo(2);
+  }
+
+  @Test
+  void aProtectedEnvironmentWithoutLimitsStillLimitsTheChanges() {
+    // Spec: README.md > Protected environments (built-in default limits), DEC-030
+    // Given: an empty target gets every source row, 100% of inserts, over the default of 50%
+    db.environment(true);
+
+    // When
+    CliRun run = db.sync("--confirm", "qa");
+
+    // Then
+    assertThat(run.exitCode()).isEqualTo(1);
+    assertThat(run.err()).contains("insert(s) exceed the limit of 50%");
+    assertThat(db.targetRows("SELECT ID FROM CUSTOMER")).isEmpty();
   }
 }

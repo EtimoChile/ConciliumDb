@@ -36,6 +36,9 @@ class PostgresqlApplyTest {
   static void start() throws SQLException {
     database = new PostgreSQLContainer("postgres:17-alpine");
     database.start();
+    ApplyFixture.release(
+        new ApplyFixture.Server(
+            "postgresql", database.getJdbcUrl(), database.getUsername(), database.getPassword()));
     connection =
         DriverManager.getConnection(
             database.getJdbcUrl(), database.getUsername(), database.getPassword());

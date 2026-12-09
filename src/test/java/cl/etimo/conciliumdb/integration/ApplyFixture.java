@@ -9,6 +9,10 @@ import java.io.UncheckedIOException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.sql.Connection;
+import java.sql.DriverManager;
+import java.sql.SQLException;
+import java.sql.Statement;
 import java.util.Map;
 
 /**
@@ -38,12 +42,42 @@ public final class ApplyFixture {
     }
     this.env =
         Map.of("CDB_CREDENTIAL_SRC", source.password(), "CDB_CREDENTIAL_TGT", target.password());
+    release(target);
     write(job.resolve("job.yml"), "version: 1\ntransfers:\n  - source: SRC\n    target: TGT\n");
     write(
         config.resolve("it.yml"),
         "version: 1\nenvironment: it\ndatabases:\n"
             + database("SRC", source)
             + database("TGT", target));
+  }
+
+  /**
+   * Gives the disposable target its unprotection marker for {@code it} (DEC-031). A PostgreSQL test
+   * calls this before opening its own connection, so that the session gets the pinned search_path.
+   */
+  public static void release(Server server) {
+    try (Connection connection =
+            DriverManager.getConnection(server.jdbcUrl(), server.username(), server.password());
+        Statement statement = connection.createStatement()) {
+      String table = "CDB_UNPROTECTED";
+      if ("postgresql".equalsIgnoreCase(String.valueOf(server.engine()))) {
+        // The adapter reads the marker from the schema named after the user, not search_path.
+        String schema = "\"" + server.username() + "\"";
+        statement.execute("CREATE SCHEMA IF NOT EXISTS " + schema);
+        // Creating that schema would move unqualified test tables into it under "$user", public.
+        statement.execute("ALTER ROLE " + schema + " SET search_path TO public");
+        table = schema + ".CDB_UNPROTECTED";
+      }
+      try {
+        statement.execute("CREATE TABLE " + table + " (ENVIRONMENT VARCHAR(100))");
+      } catch (SQLException e) {
+        // already there from an earlier test
+      }
+      statement.execute("DELETE FROM " + table);
+      statement.execute("INSERT INTO " + table + " VALUES ('it')");
+    } catch (SQLException e) {
+      throw new IllegalStateException(e);
+    }
   }
 
   private static String database(String alias, Server server) {
@@ -73,6 +107,7 @@ public final class ApplyFixture {
     String[] args = {
       "--job", job.toString(), "--environment", "it", "--config-dir", config.toString()
     };
+
     ByteArrayOutputStream out = new ByteArrayOutputStream();
     ByteArrayOutputStream err = new ByteArrayOutputStream();
     try (PrintStream o = new PrintStream(out, true, StandardCharsets.UTF_8);

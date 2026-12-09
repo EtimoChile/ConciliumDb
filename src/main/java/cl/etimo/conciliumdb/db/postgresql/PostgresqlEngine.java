@@ -60,6 +60,12 @@ public final class PostgresqlEngine implements DatabaseEngine {
     return "postgresql";
   }
 
+  /** The schema named like the user: {@code search_path} could reach a table of another user. */
+  @Override
+  public String markerSchema(Connection connection) throws SQLException {
+    return connection.getMetaData().getUserName();
+  }
+
   @Override
   public Optional<TableDescription> describe(Connection connection, String schema, String table)
       throws SQLException {
