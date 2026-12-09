@@ -9,8 +9,10 @@ import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.nio.file.StandardCopyOption;
 import java.util.List;
 import java.util.Map;
+import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
@@ -21,6 +23,15 @@ class ProjectInitializationTest {
 
   @TempDir Path home;
   @TempDir Path work;
+
+  @AfterEach
+  void renameTheJobBeforeCleanup() throws IOException {
+    // Windows can refuse to delete freshly written job files; renaming them first avoids it
+    Path jobs = work.resolve("jobs");
+    if (Files.exists(jobs)) {
+      Files.move(jobs, work.resolve("jobs-done"), StandardCopyOption.ATOMIC_MOVE);
+    }
+  }
 
   private Path job() {
     return work.resolve("jobs").resolve("crm-to-qa");
