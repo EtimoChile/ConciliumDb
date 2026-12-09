@@ -411,7 +411,7 @@ Each engine is a profile behind the engine contract: key order (`ORDER BY` expre
 
 Decided, and not available yet:
 
-- **Maximum number of deletes per table.** Deletes run at the end of the step as row locators, so their count is known before the first one. Above the limit the table's deletes are not run and the run fails; protected environments may carry a default limit. It prevents the deletes only: the inserts and updates of the step are already committed in batches (DEC-028).
+- **Maximum number of deletes per table.** Deletes run at the end of the step as row locators, so their count is known before the first one. Above the limit the table's deletes are not run and the run fails. If deferring the deletes is not needed because the target has no active foreign keys, the count may not be known beforehand: the run would then fail on reaching the limit with the earlier deletes committed, or the deferral would be forced whenever a limit is set (to be settled, PEND-009). Protected environments may carry a default limit. It prevents the deletes only: the inserts and updates of the step are already committed in batches (DEC-028).
 - **Per-column declared conversions.** A time zone between timestamps with and without one and a value map between a boolean and text (`'Y'`/`'N'`) first; an encoding between binary and text later. A value outside the map fails the table (DEC-027).
 - **Optional `cdb-diff` report file** with the keys and column names of each difference, never values. Off by default and written only to a path the user names. Keys may be personal data, so the file needs the protection of the data it describes (DEC-024).
 
