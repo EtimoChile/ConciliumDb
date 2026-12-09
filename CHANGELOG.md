@@ -7,4 +7,5 @@
 - `cdb-init` and `cdb-crypt` are available.
 - `cdb-diff` and `cdb-sync` are available for Oracle and PostgreSQL, across engines too.
 - `cdb-sync` limits the inserts, updates and deletes of each table (`limits` in the tables file, defaults in a protected environment), checking them with a read-only counting pass before anything is written; `preflight: false` in `job.yml` turns the pass off. A target database without the `CDB_UNPROTECTED` marker for its environment is protected automatically. A protected environment or database limits the changes of each table by default (deletes 10%, inserts and updates 50%) unless a limit or `unlimited` says otherwise.
+- `cdb-diff --report <path>` writes a CSV file with the table, the kind of difference, the key of the row and the names of the differing columns, and no other values.
 - `cdb-sync` reports an update or delete that affects no row when it happens, goes on, and exits `1` at the end.

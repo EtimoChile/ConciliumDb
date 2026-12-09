@@ -38,6 +38,7 @@ Contract-to-class map (extend as contracts are defined):
 | README > Type conversions | `TypeConversionTest` (each matrix pair both ways, inexact values fail); `integration/cross/CrossTypeConversionTest` |
 | README > Protected environments | `ProtectedEnvironmentTest` (refusal before any read, exact `--confirm`, `CDB_PROTECTED`); `AutomaticProtectionTest` (unprotection marker); per engine `adapters/<engine>/*EngineTest` |
 | README > `cdb-diff` exit codes | `DiffCommandTest` (`0` in sync, `2` differences, `1` failure) |
+| README > Difference report | `DiffReportTest` |
 | README > Applying changes (batches, deletes, order) | `ApplyTest`; per engine `integration/<engine>/*ApplyTest` |
 | README > Hook variables | `HookVariablesTest`; per engine `integration/<engine>/*HookVariablesTest` |
 | README > Tables file > Limits, Protected environments (default limits), Job configuration (`preflight`) | `LimitsTest` |
