@@ -56,13 +56,20 @@ public final class ApplyFixture {
     try (Connection connection =
             DriverManager.getConnection(server.jdbcUrl(), server.username(), server.password());
         Statement statement = connection.createStatement()) {
+      String table = "CDB_UNPROTECTED";
+      if ("postgresql".equalsIgnoreCase(String.valueOf(server.engine()))) {
+        // The adapter reads the marker from the schema named after the user, not search_path.
+        String schema = "\"" + server.username() + "\"";
+        statement.execute("CREATE SCHEMA IF NOT EXISTS " + schema);
+        table = schema + ".CDB_UNPROTECTED";
+      }
       try {
-        statement.execute("CREATE TABLE CDB_UNPROTECTED (ENVIRONMENT VARCHAR(100))");
+        statement.execute("CREATE TABLE " + table + " (ENVIRONMENT VARCHAR(100))");
       } catch (SQLException e) {
         // already there from an earlier test
       }
-      statement.execute("DELETE FROM CDB_UNPROTECTED");
-      statement.execute("INSERT INTO CDB_UNPROTECTED VALUES ('it')");
+      statement.execute("DELETE FROM " + table);
+      statement.execute("INSERT INTO " + table + " VALUES ('it')");
     } catch (SQLException e) {
       throw new IllegalStateException(e);
     }
