@@ -28,6 +28,10 @@ public final class Values {
     if (value == null) {
       return null;
     }
+    // a LOB goes on as it is only into a LOB; any other column holds the whole value
+    if (value instanceof Lob lob && !target.lob()) {
+      value = Lobs.materialize(lob);
+    }
     if (source.family() == target.family()) {
       return stored(value, target);
     }
@@ -75,6 +79,10 @@ public final class Values {
     if (value == null) {
       return null;
     }
+    if (value instanceof Lob lob) {
+      Lobs.requireRepertoire(lob, type);
+      return lob;
+    }
     return switch (type.family()) {
       case TEXT -> storedText((String) value, type);
       case EXACT_NUMBER -> storedNumber((BigDecimal) value, type);
@@ -94,6 +102,9 @@ public final class Values {
   public static boolean equal(Object a, Object b) {
     if (a == null || b == null) {
       return a == b;
+    }
+    if (a instanceof Lob || b instanceof Lob) {
+      return Lobs.equal(a, b);
     }
     if (a instanceof BigDecimal x && b instanceof BigDecimal y) {
       return x.compareTo(y) == 0;

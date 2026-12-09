@@ -30,6 +30,8 @@ import java.time.OffsetDateTime;
 import java.time.ZoneOffset;
 import java.util.List;
 import org.junit.jupiter.api.Test;
+import org.postgresql.util.PSQLException;
+import org.postgresql.util.ServerErrorMessage;
 
 /** Contract: README.md > "Runtime and database support" (the PostgreSQL profile). */
 class PostgresqlEngineTest {
@@ -233,5 +235,31 @@ class PostgresqlEngineTest {
     assertThat(engine.keyComparator(character).compare("a", "a   ")).isZero();
     assertThat(engine.keyComparator(pg("text")).compare("a", "a ")).isNegative();
     assertThat(engine.keyOrderExpression(pg("int8"), "\"id\"")).isEqualTo("\"id\"");
+  }
+
+  /** An error as the server sends it: one field per code letter, ended by a zero character. */
+  private static SQLException serverError(String... fields) {
+    return new PSQLException(new ServerErrorMessage(String.join("\0", fields) + "\0"));
+  }
+
+  @Test
+  void errorNamesComeFromTheServersFieldsNeverFromTheMessage() {
+    // Spec: README.md > Errors, repeatability and observability
+    // Given
+    SQLException unique = serverError("SERROR", "C23505", "Mduplicate key value", "ntable_v_key");
+    SQLException nulls = serverError("SERROR", "C23502", "Mnull value", "cv");
+    SQLException value =
+        serverError(
+            "SERROR",
+            "C22P02",
+            "Minvalid input syntax: \"constraint \"private-row-value\"\"",
+            "nignored");
+    SQLException plain = new SQLException("violates constraint \"private-row-value\"", "23505");
+
+    // Then
+    assertThat(engine.errorSubject(unique)).contains("constraint table_v_key");
+    assertThat(engine.errorSubject(nulls)).contains("column v");
+    assertThat(engine.errorSubject(value)).isEmpty();
+    assertThat(engine.errorSubject(plain)).isEmpty();
   }
 }

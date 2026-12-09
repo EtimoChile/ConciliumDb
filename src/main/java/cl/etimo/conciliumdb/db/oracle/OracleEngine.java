@@ -2,10 +2,13 @@ package cl.etimo.conciliumdb.db.oracle;
 
 import cl.etimo.conciliumdb.core.ColumnType;
 import cl.etimo.conciliumdb.core.KeyOrder;
+import cl.etimo.conciliumdb.core.Lob;
 import cl.etimo.conciliumdb.core.TypeFamily;
 import cl.etimo.conciliumdb.db.DatabaseEngine;
 import cl.etimo.conciliumdb.db.Dictionary;
+import cl.etimo.conciliumdb.db.SqlLiterals;
 import cl.etimo.conciliumdb.db.TableDescription;
+import java.math.BigDecimal;
 import java.nio.charset.Charset;
 import java.sql.Connection;
 import java.sql.PreparedStatement;
@@ -19,6 +22,7 @@ import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.HashMap;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
@@ -61,9 +65,12 @@ public final class OracleEngine implements DatabaseEngine {
       Pattern.compile("TIMESTAMP\\((\\d)\\)( WITH( LOCAL)? TIME ZONE)?");
 
   private static final String DESCRIBE =
-      "SELECT COLUMN_NAME, DATA_TYPE, DATA_LENGTH, DATA_PRECISION, DATA_SCALE, NULLABLE,"
-          + " VIRTUAL_COLUMN FROM ALL_TAB_COLS WHERE OWNER = ? AND TABLE_NAME = ?"
-          + " AND HIDDEN_COLUMN = 'NO' ORDER BY COLUMN_ID";
+      "SELECT c.COLUMN_NAME, c.DATA_TYPE, c.DATA_LENGTH, c.DATA_PRECISION, c.DATA_SCALE,"
+          + " c.NULLABLE, c.VIRTUAL_COLUMN, i.GENERATION_TYPE FROM ALL_TAB_COLS c"
+          + " LEFT JOIN ALL_TAB_IDENTITY_COLS i ON i.OWNER = c.OWNER"
+          + " AND i.TABLE_NAME = c.TABLE_NAME AND i.COLUMN_NAME = c.COLUMN_NAME"
+          + " WHERE c.OWNER = ? AND c.TABLE_NAME = ? AND c.HIDDEN_COLUMN = 'NO'"
+          + " ORDER BY c.COLUMN_ID";
 
   @Override
   public String name() {
@@ -83,15 +90,16 @@ public final class OracleEngine implements DatabaseEngine {
         while (rows.next()) {
           columns.add(
               column(
-                  rows.getString("COLUMN_NAME"),
-                  rows.getString("DATA_TYPE"),
-                  rows.getInt("DATA_LENGTH"),
-                  Dictionary.integer(rows, "DATA_PRECISION"),
-                  Dictionary.integer(rows, "DATA_SCALE"),
-                  "Y".equals(rows.getString("NULLABLE")),
-                  "YES".equals(rows.getString("VIRTUAL_COLUMN")),
-                  charsets.get("NLS_CHARACTERSET"),
-                  charsets.get("NLS_NCHAR_CHARACTERSET")));
+                      rows.getString("COLUMN_NAME"),
+                      rows.getString("DATA_TYPE"),
+                      rows.getInt("DATA_LENGTH"),
+                      Dictionary.integer(rows, "DATA_PRECISION"),
+                      Dictionary.integer(rows, "DATA_SCALE"),
+                      "Y".equals(rows.getString("NULLABLE")),
+                      "YES".equals(rows.getString("VIRTUAL_COLUMN")),
+                      charsets.get("NLS_CHARACTERSET"),
+                      charsets.get("NLS_NCHAR_CHARACTERSET"))
+                  .withIdentity(identity(rows.getString("GENERATION_TYPE"))));
         }
       }
     }
@@ -101,6 +109,15 @@ public final class OracleEngine implements DatabaseEngine {
     return Optional.of(
         new TableDescription(
             owner, table, columns, Dictionary.primaryKey(connection, owner, table)));
+  }
+
+  private static TableDescription.Identity identity(String generation) {
+    if (generation == null) {
+      return TableDescription.Identity.NONE;
+    }
+    return "ALWAYS".equals(generation)
+        ? TableDescription.Identity.ALWAYS
+        : TableDescription.Identity.BY_DEFAULT;
   }
 
   /**
@@ -319,6 +336,9 @@ public final class OracleEngine implements DatabaseEngine {
   }
 
   private static boolean isEmpty(Object value) {
+    if (value instanceof Lob lob) {
+      return lob.length() == 0;
+    }
     return value instanceof String text
         ? text.isEmpty()
         : value instanceof byte[] bytes && bytes.length == 0;
@@ -338,6 +358,155 @@ public final class OracleEngine implements DatabaseEngine {
   @Override
   public String withHint(String select, String hint) {
     return "SELECT /*+ " + hint + " */ " + select.substring("SELECT ".length());
+  }
+
+  /**
+   * Oracle has no read-only mode in JDBC: {@code SET TRANSACTION READ ONLY} gives the transaction
+   * one snapshot.
+   */
+  @Override
+  public void beginSnapshot(Connection connection) throws SQLException {
+    connection.setAutoCommit(false);
+    try (Statement statement = connection.createStatement()) {
+      statement.execute("SET TRANSACTION READ ONLY");
+    }
+  }
+
+  /**
+   * {@code ORA-01466}: a read-only transaction cannot read a table altered in the seconds before it
+   * began, such as by the pre hook.
+   */
+  @Override
+  public boolean snapshotTooEarly(SQLException e) {
+    return e.getErrorCode() == 1466;
+  }
+
+  /** {@code (SCHEMA.NAME)}, as the constraint errors name it in every message language. */
+  private static final Pattern CONSTRAINT = Pattern.compile("\\(([^()\\s'\"]+\\.[^()\\s'\"]+)\\)");
+
+  /** {@code ("SCHEMA"."TABLE"."COLUMN")}, of a null rejected by a column. */
+  private static final Pattern NULL_COLUMN =
+      Pattern.compile("\\((\"[^\"]+\"\\.\"[^\"]+\"\\.\"[^\"]+\")\\)");
+
+  /**
+   * The names are taken by error code and only from the first line: messages are translated, and
+   * later lines may quote row values ({@code ORA-03301}).
+   */
+  @Override
+  public Optional<String> errorSubject(SQLException e) {
+    String message = e.getMessage() == null ? "" : e.getMessage().lines().findFirst().orElse("");
+    return switch (e.getErrorCode()) {
+      case 1, 2290, 2291, 2292 -> found(CONSTRAINT, message).map(name -> "constraint " + name);
+      case 1400, 1407 -> found(NULL_COLUMN, message).map(name -> "column " + name);
+      default -> Optional.empty();
+    };
+  }
+
+  private static Optional<String> found(Pattern pattern, String message) {
+    Matcher matcher = pattern.matcher(message);
+    return matcher.find() ? Optional.of(matcher.group(1)) : Optional.empty();
+  }
+
+  /** Parse errors ({@code ORA-009xx}), missing privileges and PL/SQL compilation errors. */
+  @Override
+  public boolean errorMessageIsSafe(SQLException e) {
+    int code = e.getErrorCode();
+    return (code >= 900 && code <= 999) || code == 1031 || code == 6550;
+  }
+
+  /** {@code DATE} holds a time of day, so it is read as a {@link LocalDateTime}. */
+  @Override
+  public Object hookValue(ResultSet rows, int column) throws SQLException {
+    if (isDate(rows.getMetaData().getColumnTypeName(column))) {
+      return rows.getObject(column, LocalDateTime.class);
+    }
+    return DatabaseEngine.super.hookValue(rows, column);
+  }
+
+  /**
+   * An alternative-quoted literal {@code q'X...X'} or {@code nq'X...X'} (not the end of a longer
+   * name), closed by {@code X}, or its pair for {@code [ { < (}, followed by a quote.
+   */
+  @Override
+  public int quotedSectionEnd(String sql, int start) {
+    if (start > 0 && isNamePart(sql.charAt(start - 1))) {
+      return -1;
+    }
+    int q = start;
+    if (Character.toLowerCase(sql.charAt(q)) == 'n') {
+      q++;
+    }
+    if (q + 2 >= sql.length()
+        || Character.toLowerCase(sql.charAt(q)) != 'q'
+        || sql.charAt(q + 1) != '\'') {
+      return -1;
+    }
+    char open = sql.charAt(q + 2);
+    char close =
+        switch (open) {
+          case '[' -> ']';
+          case '{' -> '}';
+          case '<' -> '>';
+          case '(' -> ')';
+          default -> open;
+        };
+    int end = sql.indexOf(close + "'", q + 3);
+    return end < 0 ? UNTERMINATED : end + 2;
+  }
+
+  private static boolean isNamePart(char c) {
+    return Character.isLetterOrDigit(c) || c == '_' || c == '$' || c == '#';
+  }
+
+  /**
+   * {@code BINARY_DOUBLE} and {@code BINARY_FLOAT} are bound as themselves, {@code NULL} included:
+   * bound untyped, the driver would send a {@code NUMBER}, which has no {@code NaN}.
+   */
+  @Override
+  public void bindHookValue(
+      PreparedStatement statement, int index, Object value, int jdbcType, String typeName)
+      throws SQLException {
+    String name = typeName == null ? "" : typeName.toUpperCase(Locale.ROOT);
+    Integer bindType =
+        switch (name) {
+          case "BINARY_DOUBLE" -> BINARY_DOUBLE;
+          case "BINARY_FLOAT" -> BINARY_FLOAT;
+          default -> null;
+        };
+    if (bindType == null) {
+      DatabaseEngine.super.bindHookValue(statement, index, value, jdbcType, typeName);
+    } else if (value == null) {
+      statement.setNull(index, bindType);
+    } else {
+      statement.setObject(index, value, bindType);
+    }
+  }
+
+  /**
+   * The standard literals, except {@code DATE}, written with {@code TO_DATE} and an explicit format
+   * because the ANSI {@code DATE '...'} literal drops the time of day, {@code FLOAT}, an exact
+   * number whatever JDBC type the driver reports, and {@code BOOLEAN}, which is not supported.
+   */
+  @Override
+  public Optional<String> literal(Object value, int jdbcType, String typeName) {
+    if (isDate(typeName)) {
+      return value instanceof LocalDateTime date
+          ? Optional.of("TO_DATE('" + SqlLiterals.dateTime(date) + "', 'YYYY-MM-DD HH24:MI:SS')")
+          : Optional.empty();
+    }
+    if (jdbcType == Types.BOOLEAN || jdbcType == Types.BIT) {
+      return Optional.empty();
+    }
+    if (typeName != null
+        && typeName.equalsIgnoreCase("FLOAT")
+        && value instanceof BigDecimal decimal) {
+      return Optional.of(decimal.toPlainString());
+    }
+    return SqlLiterals.standard(value, jdbcType);
+  }
+
+  private static boolean isDate(String typeName) {
+    return typeName != null && typeName.equalsIgnoreCase("DATE");
   }
 
   private static String currentSchema(Connection connection) throws SQLException {

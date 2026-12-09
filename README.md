@@ -6,7 +6,7 @@ ConciliumDb reads a selected scope of rows from a source table and from a target
 
 ConciliumDb may synchronize **any environment, production included**. Environments marked as protected need an explicit confirmation on every run (see [Protected environments](#protected-environments)). It does not create tables, schemas or other objects, does not change what values mean, and does not replicate changes continuously.
 
-> **Project status:** specification (0.x, not implemented yet). This README is the initial contract; behavior and configuration may change before the first release (see [`CHANGELOG.md`](CHANGELOG.md)). ConciliumDb is a sibling of [InitiumDb](https://github.com/EtimoChile/InitiumDb) and reuses its design criteria, configuration model, secrets handling and SQL hooks.
+> **Project status:** 0.x, in development: the four commands are implemented, but there is no release or distribution yet. This README is the contract; behavior and configuration may change before the first release (see [`CHANGELOG.md`](CHANGELOG.md)). ConciliumDb is a sibling of [InitiumDb](https://github.com/EtimoChile/InitiumDb) and reuses its design criteria, configuration model, secrets handling and SQL hooks.
 
 ## Overview
 
@@ -98,7 +98,7 @@ Every command accepts `--help` (or `-h`) and `--version`; both write to standard
 4. Merge each table in its declared order and count the differences.
 5. Exit successfully only if every table was compared.
 
-`cdb-diff` never writes to either database and runs no SQL hooks. It reports, per table, the rows read on each side and how many would be inserted, updated, deleted and left unchanged, followed by a line per step:
+`cdb-diff` never writes to either database and runs no SQL hooks. It converts every value that `cdb-sync` would write, so a value that would be [altered](#comparing-values) fails `cdb-diff` too; what only the target can reject, such as a constraint, shows up in `cdb-sync`. It reports, per table, the rows read on each side and how many would be inserted, updated, deleted and left unchanged, followed by a line per step:
 
 ```text
 CUSTOMER: 12000 source, 11998 target: 3 to insert, 5 to update, 1 to delete, 11992 unchanged in 1.84 s
@@ -112,7 +112,7 @@ Step CRM (dev) -> CRM (qa) 1 of 2: 2 table(s), 9 difference(s) in 2.31 s
 1. Read the job definition and the environment configurations.
 2. Resolve each source and target alias and its credentials.
 3. Process the job's steps sequentially. For each step: validate every table, run the optional hook `<SOURCE>.<TARGET>.pre.sql` on the target, merge and apply each table in declared order, run deferred deletes, then run the optional hook `<SOURCE>.<TARGET>.post.sql` on the target.
-4. Exit successfully only if every step completes.
+4. Exit successfully only if every step completes and every update and delete changed its row (see [Applying changes](#applying-changes)).
 
 Before anything is read, `cdb-sync` refuses to run when a target environment is [protected](#protected-environments) and `--confirm` does not name it.
 
@@ -126,6 +126,7 @@ Before the pre hook of a step runs, every table of the step is checked on both s
 - every source column has a target column, and every pair of columns has the same type family or an [automatic conversion](#type-conversions);
 - the key (the declared `key`, or the source's primary key) exists on both sides, has supported key types (see [Key order](#key-order)), has the same type family on both sides and is not nullable on the target unless declared;
 - a table without a primary key on the source declares a `key`;
+- no key column is computed by the target, since it could not be given the source's value;
 - `hint` and `targetHint` do not contain `/*` or `*/`;
 - the source and the target are not the same table of the same database (same JDBC URL, user, schema and table).
 
@@ -209,6 +210,8 @@ Per table:
 | `delete` | `false` | delete target rows of the scope that the source does not have |
 | `columns` | none | map of source column to target column, for names that `nameCase` does not produce |
 | `exclude` | none | source columns not synchronized (neither compared nor written) |
+
+An unknown field fails the file, so that a misspelled option is never silently ignored.
 
 `where` and `targetWhere` must select the same logical scope. ConciliumDb cannot check that: a narrower target scope hides target rows from deletes, and a wider one makes them deletable. Free `SELECT` statements are not accepted, for the reasons of InitiumDb's DEC-027: the row locator and the key order cannot be added reliably to an arbitrary query. To synchronize the result of a join or an expression, read it from a view on the source.
 
@@ -295,31 +298,33 @@ Not converted automatically, because they need information the columns do not ca
 
 Engine-specific types (PostgreSQL `json`, `jsonb`, arrays, enums, `interval`, `inet`; Oracle `INTERVAL`, object types, `XMLTYPE`) are synchronized only between two databases of the same engine, in the engine's own text form, as InitiumDb does (InitiumDb DEC-018).
 
-Identity columns keep the source's values: `GENERATED BY DEFAULT` on both engines, and on PostgreSQL also `GENERATED ALWAYS`, inserted with `OVERRIDING SYSTEM VALUE` and left out of updates. An Oracle `GENERATED ALWAYS` identity cannot be written: such a target column fails validation unless it is excluded. Writing keys does not advance a target identity or sequence; resynchronize it in the post hook (see [Hook variables](#sql-hooks)).
+Identity columns keep the source's values: `GENERATED BY DEFAULT` on both engines, and on PostgreSQL also `GENERATED ALWAYS`, inserted with `OVERRIDING SYSTEM VALUE` and left out of updates (a matched row whose value differs there fails the table, since no update can change it). An Oracle `GENERATED ALWAYS` identity cannot be written: such a target column fails validation unless it is excluded. Writing keys does not advance a target identity or sequence; resynchronize it in the post hook (see [Hook variables](#sql-hooks)).
 
 ## Applying changes
 
-`cdb-sync` reads each side on its own connection. The source is read in a read-only transaction that gives every table of the step one consistent snapshot (Oracle `SET TRANSACTION READ ONLY`, PostgreSQL `REPEATABLE READ READ ONLY`); the target is read the same way on a reader connection, and changes are written on a separate writer connection, so commits never close the cursors being read.
+`cdb-sync` reads each side on its own connection. The source is read in a read-only transaction that gives every table of the step one consistent snapshot (Oracle `SET TRANSACTION READ ONLY`, PostgreSQL `REPEATABLE READ READ ONLY`); the target is read the same way on a reader connection, and changes are written on a separate writer connection, so commits never close the cursors being read. Oracle cannot read a table in a read-only transaction right after its definition changed (`ORA-01466`), for example by the pre hook; the transaction is then started again, before any row is read, for a few seconds.
 
 - **Batches.** Inserts, updates and deletes are collected and sent as JDBC batches of 500 rows, and each batch is committed (InitiumDb DEC-022). No transaction spans a table, a step or the job; a large synchronization does not hold locks, Oracle undo or PostgreSQL's vacuum horizon until its end.
 - **Order.** Inserts and updates are applied in table order. Deletes are kept as row locators with their key values and run at the end of the step, in reverse table order, so children go before their parents. Constraints declared `DEFERRABLE INITIALLY DEFERRED` are checked at each commit.
-- **Concurrent changes.** ConciliumDb takes no locks. Every `UPDATE` and `DELETE` matches both the row locator and the key values read from the target (`IS NULL` for a null key value). A statement that affects no row means the target changed after it was read; the table fails, naming it. The key check keeps a locator that was reused for a row with another key from changing that row. Writes by other sessions to rows outside the scope do not interfere, so no write-free window is needed when only ConciliumDb writes the rows inside the scope. When other sessions also write them, the run can fail, or overwrite or delete what they changed. SQL hooks that affect other sessions, such as disabling triggers or constraints, can require a window without writes.
+- **Concurrent changes.** ConciliumDb takes no locks. Every `UPDATE` and `DELETE` matches both the row locator and the key values read from the target (`IS NULL` for a null key value). A statement that affects no row means the target changed after it was read. It does not stop the run: it is written to standard error as soon as its batch reports it, naming the table and the position of the row in the target read (never its key), and the remaining rows, tables, hooks and steps are processed; the run then exits with `1`, and running it again applies what still differs. The key check keeps a locator that was reused for a row with another key from changing that row. Writes by other sessions to rows outside the scope do not interfere, so no write-free window is needed when only ConciliumDb writes the rows inside the scope. When other sessions also write them, the run can fail, or overwrite or delete what they changed. SQL hooks that affect other sessions, such as disabling triggers or constraints, can require a window without writes.
 - **Long reads.** The source and target snapshots last as long as the step. On Oracle a very long step can fail with `ORA-01555` when undo is too small; split the job into more steps or narrow `where`.
-- **Failures.** A failure rolls back only the batch in progress and stops the run; earlier batches, tables and steps stay committed, and there is **no distributed transaction**. Re-running `cdb-sync` reads both sides again and applies only what still differs.
+- **Failures.** Any other failure rolls back only the batch in progress and stops the run; earlier batches, tables and steps stay committed, and there is **no distributed transaction**. Re-running `cdb-sync` reads both sides again and applies only what still differs.
 
 **A failed or interrupted run leaves the target partly synchronized**, as in InitiumDb: only a successful run brings it to the source's state.
 
 ## SQL hooks
 
-Hooks are InitiumDb's, with the `cdb:` prefix: plain SQL statements ending in `;`, run on the target in autocommit, exactly as written, with no procedural blocks (InitiumDb DEC-007). They handle what ConciliumDb deliberately does not: disabling or re-enabling triggers, cleaning rows outside the scope, resynchronizing sequences and identities.
+Hooks are InitiumDb's, with the `cdb:` prefix: plain SQL statements ending in `;` (a `;` inside a literal, identifier or comment of the target's dialect, such as PostgreSQL `E'...'` or Oracle `q'[...]'`, does not end one; a PostgreSQL dollar-quoted body holding `;` is refused), run on the target in autocommit, exactly as written, with no procedural blocks (InitiumDb DEC-007). They handle what ConciliumDb deliberately does not: disabling or re-enabling triggers, cleaning rows outside the scope, resynchronizing sequences and identities.
 
 - **Conditional statements**: `-- cdb:run-if <query>` and `-- cdb:skip-if <query>` before a statement run it only if the query returns a row (or none). A `-- cdb:` comment that is not a valid directive fails the step before its pre hook runs (InitiumDb DEC-010).
-- **Hook variables**: `-- cdb:set <query>` reads one row and stores its columns as variables of the step, used as bind variables (`:name`), typed SQL literals (`${name}`) or identifiers (`$${name}`), with InitiumDb's rules for names, quoting and supported literal types (InitiumDb DEC-020). Variable values are never printed.
+- **Hook variables**: `-- cdb:set <query>` reads one row and stores its columns as variables of the step, used as bind variables (`:name`), typed SQL literals (`${name}`) or identifiers (`$${name}`), with InitiumDb's rules for names, quoting and supported literal types (InitiumDb DEC-020). Variable values are never printed, and neither are the names a `cdb:set` query returns, since an alias can be built from a value: the log reports how many variables were set.
 
 ```sql
 -- cdb:set SELECT max(customer_id) AS max_id FROM crm.customer
 SELECT setval('crm.customer_customer_id_seq', ${max_id});
 ```
+
+A hook failure names the hook and the position of the statement; neither the SQL nor variable values are printed.
 
 Hooks must be idempotent or guarded, since re-running the command is the recovery strategy.
 
@@ -387,9 +392,9 @@ Each engine is a profile behind the engine contract: key order (`ORDER BY` expre
 
 ## Errors, repeatability and observability
 
-- Commands execute sequentially and stop on failure.
+- Commands execute sequentially and stop on failure, except for an update or delete that affects no row, which makes `cdb-sync` fail at its end (see [Applying changes](#applying-changes)).
 - Successful execution returns exit code `0`; any failure returns `1`. `cdb-diff` returns `2` when it completes and finds differences.
-- Logs identify the job, environments, step (with its position), table and error cause, without revealing credentials, JDBC URLs or row values.
+- Logs identify the job, environments, step (with its position), table and error cause, without revealing credentials, JDBC URLs or row values. Database drivers quote row values in their messages, so a database error is reported as its kind, the constraint or column it names, and its codes.
 - Re-running `cdb-sync` starts from the first step and converges: rows already synchronized are compared and left alone.
 
 ## What ConciliumDb does not do
