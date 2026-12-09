@@ -43,7 +43,7 @@ final class Workbench implements AutoCloseable {
       this.targetUrl = "jdbc:h2:mem:t" + id;
       this.source = DriverManager.getConnection(sourceUrl, "sa", "");
       this.target = DriverManager.getConnection(targetUrl, "sa", "");
-      write(job.resolve("job.yml"), "version: 1\nsteps:\n  - source: SRC\n    target: TGT\n");
+      write(job.resolve("job.yml"), "version: 1\ntransfers:\n  - source: SRC\n    target: TGT\n");
       environment(false);
     } catch (IOException e) {
       throw new UncheckedIOException(e);

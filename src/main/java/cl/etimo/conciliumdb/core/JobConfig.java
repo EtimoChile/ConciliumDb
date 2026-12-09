@@ -10,46 +10,46 @@ import java.util.List;
 import java.util.Set;
 
 /**
- * A job: a directory holding {@code job.yml}, which lists the steps in execution order, each one a
- * source alias and a target alias. The directory defines the job (its name is the directory name)
- * and every other file name is fixed by convention: per step {@code <SOURCE>.<TARGET>.tables.yml}
- * and the optional hooks {@code <SOURCE>.<TARGET>.pre.sql} and {@code <SOURCE>.<TARGET>.post.sql}
- * (DEC-004).
+ * A job: a directory holding {@code job.yml}, which lists the transfers in execution order, each
+ * one a source alias and a target alias. The directory defines the job (its name is the directory
+ * name) and every other file name is fixed by convention: per transfer {@code
+ * <SOURCE>.<TARGET>.tables.yml} and the optional hooks {@code <SOURCE>.<TARGET>.pre.sql} and {@code
+ * <SOURCE>.<TARGET>.post.sql} (DEC-004).
  */
-public record JobConfig(String name, Path dir, List<Step> steps) {
+public record JobConfig(String name, Path dir, List<Transfer> transfers) {
 
   /** Name of the job file inside the job directory. */
   public static final String FILE = "job.yml";
 
   /**
-   * One step of the job, with the conventional paths of its files. The tables file exists (a
+   * One transfer of the job, with the conventional paths of its files. The tables file exists (a
    * missing one fails {@link #load}); the hooks may not, and are then skipped.
    */
-  public record Step(
+  public record Transfer(
       int position, String source, String target, Path tables, Path preSql, Path postSql) {
 
-    /** The step as written in the output: {@code CRM -> CRM_COPY}. */
+    /** The transfer as written in the output: {@code CRM -> CRM_COPY}. */
     public String label() {
       return source + " -> " + target;
     }
   }
 
-  /** The conventional file of a step inside a job directory, e.g. {@code CRM.CRM.pre.sql}. */
+  /** The conventional file of a transfer inside a job directory, e.g. {@code CRM.CRM.pre.sql}. */
   public static Path file(Path jobDir, String source, String target, String suffix) {
     return jobDir.resolve(source + "." + target + suffix);
   }
 
-  /** Source aliases of the job, in step order, without repetitions. */
+  /** Source aliases of the job, in transfer order, without repetitions. */
   public Set<String> sourceAliases() {
     Set<String> aliases = new LinkedHashSet<>();
-    steps.forEach(s -> aliases.add(s.source()));
+    transfers.forEach(s -> aliases.add(s.source()));
     return aliases;
   }
 
-  /** Target aliases of the job, in step order, without repetitions. */
+  /** Target aliases of the job, in transfer order, without repetitions. */
   public Set<String> targetAliases() {
     Set<String> aliases = new LinkedHashSet<>();
-    steps.forEach(s -> aliases.add(s.target()));
+    transfers.forEach(s -> aliases.add(s.target()));
     return aliases;
   }
 
@@ -67,39 +67,49 @@ public record JobConfig(String name, Path dir, List<Step> steps) {
     Path file = dir.resolve(FILE);
     ObjectNode root = YamlFiles.readObject(file, "Job file");
     YamlFiles.requireVersion(root, file);
-    JsonNode entries = root.get("steps");
+    rejectRenamedKey(root, file);
+    JsonNode entries = root.get("transfers");
     if (entries == null || !entries.isArray() || entries.isEmpty()) {
-      throw new ConciliumDbException("'steps' in " + file + " must be a non-empty list.");
+      throw new ConciliumDbException("'transfers' in " + file + " must be a non-empty list.");
     }
-    List<Step> steps = new ArrayList<>();
+    List<Transfer> transfers = new ArrayList<>();
     for (JsonNode entry : entries) {
       if (!(entry instanceof ObjectNode)) {
-        throw new ConciliumDbException("Every entry of 'steps' in " + file + " must be a mapping.");
+        throw new ConciliumDbException(
+            "Every entry of 'transfers' in " + file + " must be a mapping.");
       }
       String source = YamlFiles.requiredText(entry, "source", file);
       String target = YamlFiles.requiredText(entry, "target", file);
       Names.require(source, "source alias", file.toString());
       Names.require(target, "target alias", file.toString());
-      Step step =
-          new Step(
-              steps.size() + 1,
+      Transfer transfer =
+          new Transfer(
+              transfers.size() + 1,
               source,
               target,
               file(dir, source, target, ".tables.yml"),
               file(dir, source, target, ".pre.sql"),
               file(dir, source, target, ".post.sql"));
-      if (!Files.isRegularFile(step.tables())) {
+      if (!Files.isRegularFile(transfer.tables())) {
         throw new ConciliumDbException(
             "Tables file not found: "
-                + step.tables()
-                + " (step "
-                + step.position()
+                + transfer.tables()
+                + " (transfer "
+                + transfer.position()
                 + ", "
-                + step.label()
+                + transfer.label()
                 + ").");
       }
-      steps.add(step);
+      transfers.add(transfer);
     }
-    return new JobConfig(String.valueOf(dir.getFileName()), dir, List.copyOf(steps));
+    return new JobConfig(String.valueOf(dir.getFileName()), dir, List.copyOf(transfers));
+  }
+
+  /** {@code transfers} was called {@code steps}: say so instead of reporting a missing list. */
+  static void rejectRenamedKey(ObjectNode root, Path file) {
+    if (root.has("steps")) {
+      throw new ConciliumDbException(
+          "'steps' in " + file + " is now called 'transfers' (DEC-029): rename the key.");
+    }
   }
 }

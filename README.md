@@ -157,9 +157,7 @@ transfers:
     target: GL_COPY
 ```
 
-> Until PEND-012 reaches the code, the build still reads `steps:` in `job.yml` and prints `Step` in its output; this README uses the new name (DEC-029).
-
-Each transfer pairs a source alias with a target alias and reconciles the target with the source, which does not change. For each transfer the job directory holds:
+Each transfer pairs a source alias with a target alias and reconciles the target with the source, which does not change. The key was called `steps` before: a `job.yml` that still has it fails, naming `transfers`. For each transfer the job directory holds:
 
 | File | Used by | Purpose |
 | --- | --- | --- |

@@ -24,7 +24,7 @@ final class TableWriter implements AutoCloseable {
 
   static final int BATCH = 500;
 
-  /** A delete kept for the end of the step. */
+  /** A delete kept for the end of the transfer. */
   private record Delete(long row, String locator, List<Object> key) {}
 
   /** An open batch and the target row number of each of its entries. */

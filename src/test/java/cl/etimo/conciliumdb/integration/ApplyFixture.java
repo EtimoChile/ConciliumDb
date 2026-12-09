@@ -38,7 +38,7 @@ public final class ApplyFixture {
     }
     this.env =
         Map.of("CDB_CREDENTIAL_SRC", source.password(), "CDB_CREDENTIAL_TGT", target.password());
-    write(job.resolve("job.yml"), "version: 1\nsteps:\n  - source: SRC\n    target: TGT\n");
+    write(job.resolve("job.yml"), "version: 1\ntransfers:\n  - source: SRC\n    target: TGT\n");
     write(
         config.resolve("it.yml"),
         "version: 1\nenvironment: it\ndatabases:\n"
