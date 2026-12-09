@@ -53,7 +53,7 @@ while s or t:
 
 1. **Any environment, with guard rails.** Production may be a source or a target. `cdb-diff` writes nothing and is the way to review a synchronization before running it; an environment declared `protected` is written only with `--confirm` naming it. A YAML environment label is not a security boundary: restricted database accounts and independently verified connection settings remain the real protection.
 2. **Four executables only.** `cdb-diff` and `cdb-sync` operate on data; `cdb-init` and `cdb-crypt` set up configuration and local secrets.
-3. **Sequential execution.** No parallelism or dependency graph. The author of the job controls the order of steps and tables.
+3. **Sequential execution.** No parallelism or dependency graph. The author of the job controls the order of transfers and tables.
 4. **No database installation.** No ConciliumDb tables, triggers, logs, locks, users, roles, grants, sequences or other objects are created. Target tables must already exist.
 5. **No automatic recovery.** No persisted execution state or resume-from-checkpoint logic. A synchronization is idempotent: re-running it finishes what a failed run left.
 6. **Database-enforced integrity.** Existing foreign keys and constraints remain authoritative. If a change violates a constraint, the target database reports an error and the command fails.
@@ -94,15 +94,15 @@ Every command accepts `--help` (or `-h`) and `--version`; both write to standard
 
 1. Read the job definition and the environment configurations.
 2. Resolve each source and target alias and its credentials.
-3. Validate every table of the step (below) before reading any row.
+3. Validate every table of the transfer (below) before reading any row.
 4. Merge each table in its declared order and count the differences.
 5. Exit successfully only if every table was compared.
 
-`cdb-diff` never writes to either database and runs no SQL hooks. It converts every value that `cdb-sync` would write, so a value that would be [altered](#comparing-values) fails `cdb-diff` too; what only the target can reject, such as a constraint, shows up in `cdb-sync`. It reports, per table, the rows read on each side and how many would be inserted, updated, deleted and left unchanged, followed by a line per step:
+`cdb-diff` never writes to either database and runs no SQL hooks. It converts every value that `cdb-sync` would write, so a value that would be [altered](#comparing-values) fails `cdb-diff` too; what only the target can reject, such as a constraint, shows up in `cdb-sync`. It reports, per table, the rows read on each side and how many would be inserted, updated, deleted and left unchanged, followed by a line per transfer:
 
 ```text
 CUSTOMER: 12000 source, 11998 target: 3 to insert, 5 to update, 1 to delete, 11992 unchanged in 1.84 s
-Step CRM (dev) -> CRM (qa) 1 of 2: 2 table(s), 9 difference(s) in 2.31 s
+Transfer CRM (dev) -> CRM (qa) 1 of 2: 2 table(s), 9 difference(s) in 2.31 s
 ```
 
 `cdb-diff` exits with `0` when every table is in sync, `2` when it finds at least one difference, and `1` on any failure, so a pipeline can use it as a check (`cdb-diff ... || [ $? -eq 2 ]` tolerates differences, plain `cdb-diff ...` requires none). It prints counts only, never values or keys.
@@ -111,8 +111,8 @@ Step CRM (dev) -> CRM (qa) 1 of 2: 2 table(s), 9 difference(s) in 2.31 s
 
 1. Read the job definition and the environment configurations.
 2. Resolve each source and target alias and its credentials.
-3. Process the job's steps sequentially. For each step: validate every table, run the optional hook `<SOURCE>.<TARGET>.pre.sql` on the target, merge and apply each table in declared order, run deferred deletes, then run the optional hook `<SOURCE>.<TARGET>.post.sql` on the target.
-4. Exit successfully only if every step completes and every update and delete changed its row (see [Applying changes](#applying-changes)).
+3. Process the job's transfers sequentially. For each transfer: validate every table, run the optional hook `<SOURCE>.<TARGET>.pre.sql` on the target, merge and apply each table in declared order, run deferred deletes, then run the optional hook `<SOURCE>.<TARGET>.post.sql` on the target.
+4. Exit successfully only if every transfer completes and every update and delete changed its row (see [Applying changes](#applying-changes)).
 
 Before anything is read, `cdb-sync` refuses to run when a target environment is [protected](#protected-environments) and `--confirm` does not name it.
 
@@ -120,7 +120,7 @@ The output has the same shape as `cdb-diff`, in the past tense (`3 inserted, 5 u
 
 ### Validation
 
-Before the pre hook of a step runs, every table of the step is checked on both sides, and the first problem fails the step naming the table and the reason:
+Before the pre hook of a transfer runs, every table of the transfer is checked on both sides, and the first problem fails the transfer naming the table and the reason:
 
 - the table exists on both sides (after [name mapping](#names-across-engines));
 - every source column has a target column, and every pair of columns has the same type family or an [automatic conversion](#type-conversions);
@@ -134,7 +134,7 @@ Target columns that the source does not have are left untouched by updates and t
 
 ## Job configuration
 
-A job is a directory: `--job` names it and its name is the job name. It holds a `job.yml` and, for each step, files whose names are fixed by convention (InitiumDb DEC-009).
+A job is a directory: `--job` names it and its name is the job name. It holds a `job.yml` and, for each transfer, files whose names are fixed by convention (InitiumDb DEC-009).
 
 ```text
 jobs/
@@ -146,18 +146,20 @@ jobs/
     GL.GL_COPY.tables.yml
 ```
 
-`job.yml` lists the steps, in order:
+`job.yml` lists the transfers. A transfer is independent of the others: it has its own tables file, connections, snapshot, hooks and limits, and the order in the file only fixes the order of execution and of the log.
 
 ```yaml
 version: 1
-steps:
+transfers:
   - source: CRM
     target: CRM
   - source: GL
     target: GL_COPY
 ```
 
-Each step pairs a source alias with a target alias. For each step the job directory holds:
+> Until PEND-012 reaches the code, the build still reads `steps:` in `job.yml` and prints `Step` in its output; this README uses the new name (DEC-029).
+
+Each transfer pairs a source alias with a target alias and reconciles the target with the source, which does not change. For each transfer the job directory holds:
 
 | File | Used by | Purpose |
 | --- | --- | --- |
@@ -217,7 +219,7 @@ An unknown field fails the file, so that a misspelled option is never silently i
 
 `hint` and `targetHint` are sent as written inside a `/*+ ... */` comment on the read of their side; the engine decides where the comment goes: right after `SELECT` on Oracle, and before the statement on PostgreSQL, where it takes effect only if the [pg_hint_plan](https://github.com/ossc-db/pg_hint_plan) extension is loaded (otherwise it is an ordinary comment). They apply only to the reads, never to the inserts, updates and deletes on the target. `targetHint` does not default to `hint`, because a hint is specific to one engine and one database's plan. A hint that contains `/*` or `*/` fails validation. ConciliumDb does not check a hint's meaning: Oracle silently ignores an invalid hint and pg_hint_plan only reports it as a message, so look at the plan to confirm it is used. A hint changes how rows are read, never which rows: the scope is `where`/`targetWhere` and the order is the key order, which every stream is checked against.
 
-The order of `tables` is significant: inserts and updates are applied table by table in that order (parents before children), deletes in the reverse order at the end of the step.
+The order of `tables` is significant: inserts and updates are applied table by table in that order (parents before children), deletes in the reverse order at the end of the transfer.
 
 ### Names across engines
 
@@ -302,13 +304,13 @@ Identity columns keep the source's values: `GENERATED BY DEFAULT` on both engine
 
 ## Applying changes
 
-`cdb-sync` reads each side on its own connection. The source is read in a read-only transaction that gives every table of the step one consistent snapshot (Oracle `SET TRANSACTION READ ONLY`, PostgreSQL `REPEATABLE READ READ ONLY`); the target is read the same way on a reader connection, and changes are written on a separate writer connection, so commits never close the cursors being read. Oracle cannot read a table in a read-only transaction right after its definition changed (`ORA-01466`), for example by the pre hook; the transaction is then started again, before any row is read, for a few seconds.
+`cdb-sync` reads each side on its own connection. The source is read in a read-only transaction that gives every table of the transfer one consistent snapshot (Oracle `SET TRANSACTION READ ONLY`, PostgreSQL `REPEATABLE READ READ ONLY`); the target is read the same way on a reader connection, and changes are written on a separate writer connection, so commits never close the cursors being read. Oracle cannot read a table in a read-only transaction right after its definition changed (`ORA-01466`), for example by the pre hook; the transaction is then started again, before any row is read, for a few seconds.
 
-- **Batches.** Inserts, updates and deletes are collected and sent as JDBC batches of 500 rows, and each batch is committed (InitiumDb DEC-022). No transaction spans a table, a step or the job; a large synchronization does not hold locks, Oracle undo or PostgreSQL's vacuum horizon until its end.
-- **Order.** Inserts and updates are applied in table order. Deletes are kept as row locators with their key values and run at the end of the step, in reverse table order, so children go before their parents. Constraints declared `DEFERRABLE INITIALLY DEFERRED` are checked at each commit.
-- **Concurrent changes.** ConciliumDb takes no locks. Every `UPDATE` and `DELETE` matches both the row locator and the key values read from the target (`IS NULL` for a null key value). A statement that affects no row means the target changed after it was read. It does not stop the run: it is written to standard error as soon as its batch reports it, naming the table and the position of the row in the target read (never its key), and the remaining rows, tables, hooks and steps are processed; the run then exits with `1`, and running it again applies what still differs. The key check keeps a locator that was reused for a row with another key from changing that row. Writes by other sessions to rows outside the scope do not interfere, so no write-free window is needed when only ConciliumDb writes the rows inside the scope. When other sessions also write them, the run can fail, or overwrite or delete what they changed. SQL hooks that affect other sessions, such as disabling triggers or constraints, can require a window without writes.
-- **Long reads.** The source and target snapshots last as long as the step. On Oracle a very long step can fail with `ORA-01555` when undo is too small; split the job into more steps or narrow `where`.
-- **Failures.** Any other failure rolls back only the batch in progress and stops the run; earlier batches, tables and steps stay committed, and there is **no distributed transaction**. Re-running `cdb-sync` reads both sides again and applies only what still differs.
+- **Batches.** Inserts, updates and deletes are collected and sent as JDBC batches of 500 rows, and each batch is committed (InitiumDb DEC-022). No transaction spans a table, a transfer or the job; a large synchronization does not hold locks, Oracle undo or PostgreSQL's vacuum horizon until its end.
+- **Order.** Inserts and updates are applied in table order. Deletes are kept as row locators with their key values and run at the end of the transfer, in reverse table order, so children go before their parents. Constraints declared `DEFERRABLE INITIALLY DEFERRED` are checked at each commit.
+- **Concurrent changes.** ConciliumDb takes no locks. Every `UPDATE` and `DELETE` matches both the row locator and the key values read from the target (`IS NULL` for a null key value). A statement that affects no row means the target changed after it was read. It does not stop the run: it is written to standard error as soon as its batch reports it, naming the table and the position of the row in the target read (never its key), and the remaining rows, tables, hooks and transfers are processed; the run then exits with `1`, and running it again applies what still differs. The key check keeps a locator that was reused for a row with another key from changing that row. Writes by other sessions to rows outside the scope do not interfere, so no write-free window is needed when only ConciliumDb writes the rows inside the scope. When other sessions also write them, the run can fail, or overwrite or delete what they changed. SQL hooks that affect other sessions, such as disabling triggers or constraints, can require a window without writes.
+- **Long reads.** The source and target snapshots last as long as the transfer. On Oracle a very long transfer can fail with `ORA-01555` when undo is too small; split the job into more transfers or narrow `where`.
+- **Failures.** Any other failure rolls back only the batch in progress and stops the run; earlier batches, tables and transfers stay committed, and there is **no distributed transaction**. Re-running `cdb-sync` reads both sides again and applies only what still differs.
 
 **A failed or interrupted run leaves the target partly synchronized**, as in InitiumDb: only a successful run brings it to the source's state.
 
@@ -316,8 +318,8 @@ Identity columns keep the source's values: `GENERATED BY DEFAULT` on both engine
 
 Hooks are InitiumDb's, with the `cdb:` prefix: plain SQL statements ending in `;` (a `;` inside a literal, identifier or comment of the target's dialect, such as PostgreSQL `E'...'` or Oracle `q'[...]'`, does not end one; a PostgreSQL dollar-quoted body holding `;` is refused), run on the target in autocommit, exactly as written, with no procedural blocks (InitiumDb DEC-007). They handle what ConciliumDb deliberately does not: disabling or re-enabling triggers, cleaning rows outside the scope, resynchronizing sequences and identities.
 
-- **Conditional statements**: `-- cdb:run-if <query>` and `-- cdb:skip-if <query>` before a statement run it only if the query returns a row (or none). A `-- cdb:` comment that is not a valid directive fails the step before its pre hook runs (InitiumDb DEC-010).
-- **Hook variables**: `-- cdb:set <query>` reads one row and stores its columns as variables of the step, used as bind variables (`:name`), typed SQL literals (`${name}`) or identifiers (`$${name}`), with InitiumDb's rules for names, quoting and supported literal types (InitiumDb DEC-020). Variable values are never printed, and neither are the names a `cdb:set` query returns, since an alias can be built from a value: the log reports how many variables were set.
+- **Conditional statements**: `-- cdb:run-if <query>` and `-- cdb:skip-if <query>` before a statement run it only if the query returns a row (or none). A `-- cdb:` comment that is not a valid directive fails the transfer before its pre hook runs (InitiumDb DEC-010).
+- **Hook variables**: `-- cdb:set <query>` reads one row and stores its columns as variables of the transfer, used as bind variables (`:name`), typed SQL literals (`${name}`) or identifiers (`$${name}`), with InitiumDb's rules for names, quoting and supported literal types (InitiumDb DEC-020). Variable values are never printed, and neither are the names a `cdb:set` query returns, since an alias can be built from a value: the log reports how many variables were set.
 
 ```sql
 -- cdb:set SELECT max(customer_id) AS max_id FROM crm.customer
@@ -374,7 +376,7 @@ Secrets are never stored in the job files and never appear in logs. The built-in
 
 ### Initialization
 
-`cdb-init` is **cumulative and never overwrites**, like `idb-init`. `--pair` is repeatable (at least one) and takes `SOURCE:TARGET`, or `ENGINE:SOURCE:ENGINE:TARGET` to set the engines of new environment entries (`oracle` or `postgresql`, default `oracle`). For each pair it ensures a step in `job.yml`, a `<SOURCE>.<TARGET>.tables.yml` template and empty hooks in the job directory, entries for the aliases in the source and target environment files, and empty secrets. Aliases are upper-cased and engines lower-cased. Source aliases go to the `--source-environment` file (default: `--environment`) and target aliases to the `--environment` file; the secrets file of each environment gets an empty entry per alias. When pairs give one alias of one environment its engine more than once, a given engine wins over an omitted one and two different engines fail. Nothing is written when any file cannot be read or extended or when two files would land on the same path (the job directory used as `--config-dir` with an environment named `job`), and the master key is created only after the files were written. Existing entries and files are never modified; YAML is rewritten with a YAML library, so comments of a rewritten file are not kept.
+`cdb-init` is **cumulative and never overwrites**, like `idb-init`. `--pair` is repeatable (at least one) and takes `SOURCE:TARGET`, or `ENGINE:SOURCE:ENGINE:TARGET` to set the engines of new environment entries (`oracle` or `postgresql`, default `oracle`). For each pair it ensures a transfer in `job.yml`, a `<SOURCE>.<TARGET>.tables.yml` template and empty hooks in the job directory, entries for the aliases in the source and target environment files, and empty secrets. Aliases are upper-cased and engines lower-cased. Source aliases go to the `--source-environment` file (default: `--environment`) and target aliases to the `--environment` file; the secrets file of each environment gets an empty entry per alias. When pairs give one alias of one environment its engine more than once, a given engine wins over an omitted one and two different engines fail. Nothing is written when any file cannot be read or extended or when two files would land on the same path (the job directory used as `--config-dir` with an environment named `job`), and the master key is created only after the files were written. Existing entries and files are never modified; YAML is rewritten with a YAML library, so comments of a rewritten file are not kept.
 
 ### Local secrets
 
@@ -394,8 +396,8 @@ Each engine is a profile behind the engine contract: key order (`ORDER BY` expre
 
 - Commands execute sequentially and stop on failure, except for an update or delete that affects no row, which makes `cdb-sync` fail at its end (see [Applying changes](#applying-changes)).
 - Successful execution returns exit code `0`; any failure returns `1`. `cdb-diff` returns `2` when it completes and finds differences.
-- Logs identify the job, environments, step (with its position), table and error cause, without revealing credentials, JDBC URLs or row values. Database drivers quote row values in their messages, so a database error is reported as its kind, the constraint or column it names, and its codes.
-- Re-running `cdb-sync` starts from the first step and converges: rows already synchronized are compared and left alone.
+- Logs identify the job, environments, transfer (with its position), table and error cause, without revealing credentials, JDBC URLs or row values. Database drivers quote row values in their messages, so a database error is reported as its kind, the constraint or column it names, and its codes.
+- Re-running `cdb-sync` starts from the first transfer and converges: rows already synchronized are compared and left alone.
 
 ## What ConciliumDb does not do
 
@@ -411,7 +413,7 @@ Each engine is a profile behind the engine contract: key order (`ORDER BY` expre
 
 Decided, and not available yet:
 
-- **Limits on the number of changes.** Before a step writes anything, and before its pre hook, a read-only pass counts the inserts, updates and deletes of each table that it would apply, inside the step's snapshot. If a count exceeds its limit the step fails with its target untouched; earlier steps stay committed. A table declares its limits in `limits:`, each of `inserts`, `updates` and `deletes` as a number (`100`), a percentage (`5%`) of the larger of the source and target rows in scope, both (`{max: 100, percent: 5}`, and each must hold) or `unlimited`, for a first load. A protected environment declares default limits with the same block next to `protected: true`; a table's own value wins. The pass reads both sides twice, so `preflight: false` in `job.yml` turns it off for the whole job once it is trusted, and the limits are then not checked (DEC-028).
+- **Limits on the number of changes.** Before a transfer writes anything, and before its pre hook, a read-only pass counts the inserts, updates and deletes of each table that it would apply, inside the transfer's snapshot. If a count exceeds its limit the transfer fails with its target untouched; earlier transfers stay committed. A table declares its limits in `limits:`, each of `inserts`, `updates` and `deletes` as a number (`100`), a percentage (`5%`) of the larger of the source and target rows in scope, both (`{max: 100, percent: 5}`, and each must hold) or `unlimited`, for a first load. A protected environment declares default limits with the same block next to `protected: true`; a table's own value wins. The pass reads both sides twice, so `preflight: false` in `job.yml` turns it off for the whole job once it is trusted, and the limits are then not checked (DEC-028).
 - **Per-column declared conversions.** A time zone between timestamps with and without one and a value map between a boolean and text (`'Y'`/`'N'`) first; an encoding between binary and text later. A value outside the map fails the table (DEC-027).
 - **Optional `cdb-diff` report file** with the keys and column names of each difference, never values. Off by default and written only to a path the user names. Keys may be personal data, so the file needs the protection of the data it describes (DEC-024).
 
