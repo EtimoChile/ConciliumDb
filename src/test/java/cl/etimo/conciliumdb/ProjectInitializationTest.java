@@ -54,7 +54,7 @@ class ProjectInitializationTest {
   }
 
   @Test
-  void initCreatesAJobThatLoadsWithOneStepPerPair() {
+  void initCreatesAJobThatLoadsWithOneTransferPerPair() {
     // Spec: README.md > Initialization
     // When
     CliRun run = init("--pair", "CRM:CRM", "--pair", "GL:GL_COPY");
@@ -62,8 +62,8 @@ class ProjectInitializationTest {
     assertThat(run.exitCode()).isZero();
     JobConfig job = JobConfig.load(job());
     assertThat(job.name()).isEqualTo("crm-to-qa");
-    assertThat(job.steps())
-        .extracting(JobConfig.Step::label)
+    assertThat(job.transfers())
+        .extracting(JobConfig.Transfer::label)
         .containsExactly("CRM -> CRM", "GL -> GL_COPY");
   }
 
@@ -141,8 +141,8 @@ class ProjectInitializationTest {
     CliRun run = init("--pair", "ORACLE:crm:PostgreSQL:crm", "--source-environment", "dev");
     // Then
     assertThat(run.exitCode()).isZero();
-    assertThat(JobConfig.load(job()).steps())
-        .extracting(JobConfig.Step::label)
+    assertThat(JobConfig.load(job()).transfers())
+        .extracting(JobConfig.Transfer::label)
         .containsExactly("CRM -> CRM");
     assertThat(read(config().resolve("dev.yml"))).contains("engine: oracle");
     assertThat(read(config().resolve("qa.yml"))).contains("engine: postgresql");
@@ -190,7 +190,7 @@ class ProjectInitializationTest {
     assertThat(run.exitCode()).isZero();
     assertThat(read(env)).contains("jdbc:oracle:thin:@//qa:1521/X").contains("GL:");
     assertThat(read(tables)).isEqualTo("edited: true\n");
-    assertThat(JobConfig.load(job()).steps()).hasSize(2);
+    assertThat(JobConfig.load(job()).transfers()).hasSize(2);
     assertThat(run.out()).contains("Updated: " + env).contains("Unchanged: " + tables);
   }
 
@@ -327,12 +327,27 @@ class ProjectInitializationTest {
     // Spec: README.md > Initialization
     // Given
     Files.createDirectories(job());
-    Files.writeString(job().resolve(JobConfig.FILE), "version: 1\nsteps: [secret-token\n");
+    Files.writeString(job().resolve(JobConfig.FILE), "version: 1\ntransfers: [secret-token\n");
     // When
     CliRun run = init("--pair", "CRM:CRM");
     // Then
     assertThat(run.exitCode()).isEqualTo(1);
     assertThat(run.err()).doesNotContain("secret-token");
+    assertThat(job().resolve("CRM.CRM.tables.yml")).doesNotExist();
+    assertThat(config()).doesNotExist();
+  }
+
+  @Test
+  void initRefusesAJobFileWithTheOldStepsKeyAndWritesNothing() throws IOException {
+    // Spec: README.md > Initialization; DEC-029
+    // Given
+    Files.createDirectories(job());
+    Files.writeString(job().resolve(JobConfig.FILE), "version: 1\nsteps: []\n");
+    // When
+    CliRun run = init("--pair", "CRM:CRM");
+    // Then
+    assertThat(run.exitCode()).isEqualTo(1);
+    assertThat(run.err()).contains("'transfers'");
     assertThat(job().resolve("CRM.CRM.tables.yml")).doesNotExist();
     assertThat(config()).doesNotExist();
   }

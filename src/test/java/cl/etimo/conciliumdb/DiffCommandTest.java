@@ -41,7 +41,7 @@ class DiffCommandTest {
     assertThat(run.out())
         .contains(
             "CUSTOMER: 3 source, 3 target: 1 to insert, 1 to update, 1 to delete, 1 unchanged")
-        .contains("Step SRC (qa) -> TGT (qa) 1 of 1: 1 table(s), 3 difference(s) in ")
+        .contains("Transfer SRC (qa) -> TGT (qa) 1 of 1: 1 table(s), 3 difference(s) in ")
         .doesNotContain("Alicia", "Carla", "Dario");
     assertThat(db.targetRows("SELECT ID, NAME FROM CUSTOMER ORDER BY ID"))
         .containsExactly("2|Bruno", "3|Old", "4|Dario");

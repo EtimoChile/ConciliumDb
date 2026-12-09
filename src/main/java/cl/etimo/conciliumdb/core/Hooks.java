@@ -12,7 +12,7 @@ import java.sql.SQLException;
 import java.util.List;
 
 /**
- * Runs the pre and post hooks of a step on the target, in autocommit (README.md > "SQL hooks",
+ * Runs the pre and post hooks of a transfer on the target, in autocommit (README.md > "SQL hooks",
  * DEC-009). Errors name the hook and the statement's position; neither the SQL nor variable values
  * are printed.
  */

@@ -54,7 +54,7 @@ class HookVariablesTest {
   }
 
   @Test
-  void anInvalidDirectiveFailsTheStepBeforeItsPreHookRuns() {
+  void anInvalidDirectiveFailsTheTransferBeforeItsPreHookRuns() {
     // Spec: README.md > SQL hooks (conditional statements)
     // Given
     db.preHook("INSERT INTO LOG VALUES (1, 'pre');");

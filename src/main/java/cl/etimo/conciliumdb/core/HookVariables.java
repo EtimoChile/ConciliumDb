@@ -15,7 +15,7 @@ import java.util.Map;
 import java.util.regex.Pattern;
 
 /**
- * Hook variables of one step (DEC-009, InitiumDb DEC-020): set by {@code -- cdb:set <query>} and referenced by later
+ * Hook variables of one transfer (DEC-009, InitiumDb DEC-020): set by {@code -- cdb:set <query>} and referenced by later
  * statements, guards and {@code cdb:set} queries of the pre and post hook.
  *
  * <ul>

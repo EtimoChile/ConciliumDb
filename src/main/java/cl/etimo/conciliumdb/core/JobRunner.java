@@ -13,8 +13,8 @@ import java.util.Objects;
 import java.util.function.Function;
 
 /**
- * Runs the steps of a job, comparing ({@code cdb-diff}) or applying ({@code cdb-sync}) them (README
- * > "Commands" and "Applying changes", DEC-008).
+ * Runs the transfers of a job, comparing ({@code cdb-diff}) or applying ({@code cdb-sync}) them
+ * (README > "Commands" and "Applying changes", DEC-008).
  */
 public final class JobRunner {
 
@@ -29,7 +29,7 @@ public final class JobRunner {
    */
   public record Result(long differences, long missed) {}
 
-  /** A table of the step being run, with what is still to be printed about it. */
+  /** A table of the transfer being run, with what is still to be printed about it. */
   private static final class Work {
     private final TablePlan plan;
     private Merge.Counts counts;
@@ -65,12 +65,12 @@ public final class JobRunner {
     this.err = err;
   }
 
-  /** Compares every step; writes nothing and runs no hooks. */
+  /** Compares every transfer; writes nothing and runs no hooks. */
   public Result compare() {
     return run(false);
   }
 
-  /** Synchronizes every step. */
+  /** Synchronizes every transfer. */
   public Result apply() {
     return run(true);
   }
@@ -78,43 +78,44 @@ public final class JobRunner {
   private Result run(boolean apply) {
     long differences = 0;
     long missed = 0;
-    for (JobConfig.Step step : job.steps()) {
+    for (JobConfig.Transfer transfer : job.transfers()) {
       String label =
-          step.source()
+          transfer.source()
               + " ("
               + source.environment().environment()
               + ") -> "
-              + step.target()
+              + transfer.target()
               + " ("
               + target.environment().environment()
               + ") "
-              + step.position()
+              + transfer.position()
               + " of "
-              + job.steps().size();
+              + job.transfers().size();
       try {
-        Result result = step(step, label, apply);
+        Result result = transfer(transfer, label, apply);
         differences += result.differences();
         missed += result.missed();
       } catch (ConciliumDbException e) {
         throw new ConciliumDbException(
-            "Job '" + job.name() + "', step " + label + ": " + e.getMessage(), e);
+            "Job '" + job.name() + "', transfer " + label + ": " + e.getMessage(), e);
       }
     }
     return new Result(differences, missed);
   }
 
-  private Result step(JobConfig.Step step, String label, boolean apply) {
+  private Result transfer(JobConfig.Transfer transfer, String label, boolean apply) {
     long start = System.nanoTime();
-    TablesConfig tables = TablesConfig.load(step.tables());
-    EnvironmentConfig.DatabaseSettings from = source.environment().database(step.source());
-    EnvironmentConfig.DatabaseSettings to = target.environment().database(step.target());
+    TablesConfig tables = TablesConfig.load(transfer.tables());
+    EnvironmentConfig.DatabaseSettings from = source.environment().database(transfer.source());
+    EnvironmentConfig.DatabaseSettings to = target.environment().database(transfer.target());
     DatabaseEngine sourceEngine = engines.apply(from.engine());
     DatabaseEngine targetEngine = engines.apply(to.engine());
-    List<SqlScript.Statement> pre = apply ? Hooks.read(step.preSql(), targetEngine) : List.of();
-    List<SqlScript.Statement> post = apply ? Hooks.read(step.postSql(), targetEngine) : List.of();
-    try (Connection sourceReader = source.connections().resolve(step.source());
-        Connection targetReader = target.connections().resolve(step.target());
-        Connection writer = apply ? target.connections().resolve(step.target()) : null) {
+    List<SqlScript.Statement> pre = apply ? Hooks.read(transfer.preSql(), targetEngine) : List.of();
+    List<SqlScript.Statement> post =
+        apply ? Hooks.read(transfer.postSql(), targetEngine) : List.of();
+    try (Connection sourceReader = source.connections().resolve(transfer.source());
+        Connection targetReader = target.connections().resolve(transfer.target());
+        Connection writer = apply ? target.connections().resolve(transfer.target()) : null) {
       List<Work> works =
           validate(tables, from, to, sourceEngine, targetEngine, sourceReader, targetReader);
       for (Work work : works) {
@@ -177,7 +178,7 @@ public final class JobRunner {
         missed += apply ? work.writer.missed() : 0;
       }
       out.println(
-          "Step "
+          "Transfer "
               + label
               + ": "
               + works.size()
@@ -198,7 +199,7 @@ public final class JobRunner {
     }
   }
 
-  /** Every table of the step is checked on both sides before any row is read. */
+  /** Every table of the transfer is checked on both sides before any row is read. */
   private List<Work> validate(
       TablesConfig tables,
       EnvironmentConfig.DatabaseSettings from,
@@ -277,9 +278,9 @@ public final class JobRunner {
   }
 
   /**
-   * Starts the snapshot of one side and checks that it can read every table of the step, starting
-   * over while it is too early for one of them. No row has been read yet, so starting over loses
-   * nothing.
+   * Starts the snapshot of one side and checks that it can read every table of the transfer,
+   * starting over while it is too early for one of them. No row has been read yet, so starting over
+   * loses nothing.
    */
   private static void snapshot(
       DatabaseEngine engine, Connection connection, String side, List<String> tables) {

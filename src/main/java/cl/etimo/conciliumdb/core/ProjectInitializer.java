@@ -21,7 +21,7 @@ import java.util.Set;
  * Writes template configuration files; never contains credentials. YAML and JSON files are read and
  * written with the YAML and JSON libraries, never as text (so comments and layout of an existing
  * YAML file are not preserved). Initialization is cumulative: files that exist are kept and only
- * what they do not yet contain is added. An existing step or database entry is never modified.
+ * what they do not yet contain is added. An existing transfer or database entry is never modified.
  */
 public final class ProjectInitializer {
 
@@ -29,7 +29,7 @@ public final class ProjectInitializer {
   public static final String DEFAULT_ENGINE = "oracle";
 
   /**
-   * A step to initialize: upper-case source and target aliases and their engines in lower case
+   * A transfer to initialize: upper-case source and target aliases and their engines in lower case
    * ({@code null} when the argument did not give them).
    */
   public record Pair(String source, String sourceEngine, String target, String targetEngine) {
@@ -93,12 +93,12 @@ public final class ProjectInitializer {
   }
 
   /**
-   * Creates what is missing and adds what is not yet present: a step per pair in {@code job.yml},
-   * the {@code <SOURCE>.<TARGET>.tables.yml} template and empty hooks of every pair, the source
-   * aliases in the source environment file, the target aliases in the target environment file (one
-   * file when both layouts name the same environment) and an empty secret per alias. Nothing is
-   * written when any existing file cannot be read or extended, or when two pairs give one alias of
-   * one environment different engines.
+   * Creates what is missing and adds what is not yet present: a transfer per pair in {@code
+   * job.yml}, the {@code <SOURCE>.<TARGET>.tables.yml} template and empty hooks of every pair, the
+   * source aliases in the source environment file, the target aliases in the target environment
+   * file (one file when both layouts name the same environment) and an empty secret per alias.
+   * Nothing is written when any existing file cannot be read or extended, or when two pairs give
+   * one alias of one environment different engines.
    */
   public static Report init(
       Path jobDirectory, ConfigLayout sourceLayout, ConfigLayout targetLayout, List<Pair> pairs) {
@@ -214,27 +214,28 @@ public final class ProjectInitializer {
 
   private static String planJob(Path file, List<Pair> pairs) {
     ObjectNode root;
-    ArrayNode steps;
+    ArrayNode transfers;
     if (Files.exists(file)) {
       root = YamlFiles.readObject(file, "Job file");
       YamlFiles.requireVersion(root, file);
-      JsonNode existing = root.get("steps");
+      JobConfig.rejectRenamedKey(root, file);
+      JsonNode existing = root.get("transfers");
       if (existing == null || existing.isNull()) {
-        steps = root.putArray("steps");
+        transfers = root.putArray("transfers");
       } else if (existing instanceof ArrayNode array) {
-        steps = array;
+        transfers = array;
       } else {
-        throw new ConciliumDbException("'steps' in " + file + " must be a list.");
+        throw new ConciliumDbException("'transfers' in " + file + " must be a list.");
       }
     } else {
       root = NODES.objectNode();
       root.put("version", 1);
-      steps = root.putArray("steps");
+      transfers = root.putArray("transfers");
     }
     Set<String> present = new HashSet<>();
-    for (JsonNode step : steps) {
-      JsonNode source = step.get("source");
-      JsonNode target = step.get("target");
+    for (JsonNode transfer : transfers) {
+      JsonNode source = transfer.get("source");
+      JsonNode target = transfer.get("target");
       if (source != null && source.isTextual() && target != null && target.isTextual()) {
         present.add(source.asText() + ":" + target.asText());
       }
@@ -242,9 +243,9 @@ public final class ProjectInitializer {
     boolean added = false;
     for (Pair pair : pairs) {
       if (present.add(pair.label())) {
-        ObjectNode step = steps.addObject();
-        step.put("source", pair.source());
-        step.put("target", pair.target());
+        ObjectNode transfer = transfers.addObject();
+        transfer.put("source", pair.source());
+        transfer.put("target", pair.target());
         added = true;
       }
     }

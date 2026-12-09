@@ -54,14 +54,14 @@ class ConfigurationTest {
   // ---- Job files ----
 
   @Test
-  void jobLoadsStepsInOrderWithConventionalFileNames() throws IOException {
+  void jobLoadsTransfersInOrderWithConventionalFileNames() throws IOException {
     // Spec: README.md > Job configuration
     // Given
     Path jobDir =
         job(
             """
             version: 1
-            steps:
+            transfers:
               - source: GL
                 target: GL_COPY
               - source: CRM
@@ -72,10 +72,10 @@ class ConfigurationTest {
     // When
     JobConfig job = JobConfig.load(jobDir);
     // Then
-    assertThat(job.steps())
-        .extracting(JobConfig.Step::label)
+    assertThat(job.transfers())
+        .extracting(JobConfig.Transfer::label)
         .containsExactly("GL -> GL_COPY", "CRM -> CRM");
-    assertThat(job.steps().get(0).preSql().getFileName()).hasToString("GL.GL_COPY.pre.sql");
+    assertThat(job.transfers().get(0).preSql().getFileName()).hasToString("GL.GL_COPY.pre.sql");
     assertThat(job.sourceAliases()).containsExactly("GL", "CRM");
     assertThat(job.targetAliases()).containsExactly("GL_COPY", "CRM");
   }
@@ -84,33 +84,45 @@ class ConfigurationTest {
   void jobFailsWhenATablesFileIsMissing() throws IOException {
     // Spec: README.md > Job configuration (a missing tables file fails the job)
     // Given
-    Path jobDir = job("version: 1\nsteps:\n  - source: CRM\n    target: CRM\n");
+    Path jobDir = job("version: 1\ntransfers:\n  - source: CRM\n    target: CRM\n");
     // Then
     assertThatThrownBy(() -> JobConfig.load(jobDir))
         .isInstanceOf(ConciliumDbException.class)
         .hasMessageContaining("Tables file not found")
-        .hasMessageContaining("step 1, CRM -> CRM");
+        .hasMessageContaining("transfer 1, CRM -> CRM");
   }
 
   @Test
   void jobRejectsAliasesWithDotsOrLowerCase() throws IOException {
     // Spec: README.md > Job configuration (aliases cannot contain '.')
     // Given
-    Path dotted = job("version: 1\nsteps:\n  - source: CRM.X\n    target: CRM\n");
+    Path dotted = job("version: 1\ntransfers:\n  - source: CRM.X\n    target: CRM\n");
     // Then
     assertThatThrownBy(() -> JobConfig.load(dotted)).hasMessageContaining("Invalid source alias");
-    Path lower = job("version: 1\nsteps:\n  - source: CRM\n    target: crm\n");
+    Path lower = job("version: 1\ntransfers:\n  - source: CRM\n    target: crm\n");
     assertThatThrownBy(() -> JobConfig.load(lower)).hasMessageContaining("Invalid target alias");
   }
 
   @Test
-  void jobRequiresVersionAndNonEmptySteps() throws IOException {
+  void jobRequiresVersionAndNonEmptyTransfers() throws IOException {
     // Spec: README.md > Job configuration
     // Then
-    Path noVersion = job("steps:\n  - source: CRM\n    target: CRM\n", "CRM.CRM.tables.yml");
+    Path noVersion = job("transfers:\n  - source: CRM\n    target: CRM\n", "CRM.CRM.tables.yml");
     assertThatThrownBy(() -> JobConfig.load(noVersion)).hasMessageContaining("'version'");
-    Path empty = job("version: 1\nsteps: []\n");
+    Path empty = job("version: 1\ntransfers: []\n");
     assertThatThrownBy(() -> JobConfig.load(empty)).hasMessageContaining("non-empty list");
+  }
+
+  @Test
+  void jobWithTheOldStepsKeyIsRefusedNamingTheNewOne() throws IOException {
+    // Spec: README.md > Job configuration; DEC-029
+    // Given
+    Path jobDir =
+        job("version: 1\nsteps:\n  - source: CRM\n    target: CRM\n", "CRM.CRM.tables.yml");
+    // Then
+    assertThatThrownBy(() -> JobConfig.load(jobDir))
+        .hasMessageContaining("'steps'")
+        .hasMessageContaining("'transfers'");
   }
 
   @Test
@@ -125,7 +137,7 @@ class ConfigurationTest {
   void jobFailsOnMalformedYamlWithoutEchoingIt() throws IOException {
     // Spec: README.md > Job configuration
     // Given
-    Path jobDir = job("version: 1\nsteps: [secret-token\n");
+    Path jobDir = job("version: 1\ntransfers: [secret-token\n");
     // Then
     assertThatThrownBy(() -> JobConfig.load(jobDir))
         .hasMessageContaining("valid YAML mapping")
@@ -136,7 +148,7 @@ class ConfigurationTest {
   void jobRejectsDuplicateKeys() throws IOException {
     // Spec: README.md > Job configuration
     // Given
-    Path jobDir = job("version: 1\nversion: 1\nsteps: []\n");
+    Path jobDir = job("version: 1\nversion: 1\ntransfers: []\n");
     // Then
     assertThatThrownBy(() -> JobConfig.load(jobDir)).isInstanceOf(ConciliumDbException.class);
   }

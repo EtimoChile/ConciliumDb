@@ -218,7 +218,7 @@ public interface DatabaseEngine {
   }
 
   /**
-   * Starts on {@code connection} the read-only transaction that gives every table of a step one
+   * Starts on {@code connection} the read-only transaction that gives every table of a transfer one
    * snapshot (DEC-008). Defaults to {@code REPEATABLE READ}, read-only.
    */
   default void beginSnapshot(Connection connection) throws SQLException {
