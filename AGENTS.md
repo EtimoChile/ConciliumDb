@@ -83,7 +83,10 @@ All project content (code, docs, comments, commits, PRs, logs) is English.
 - Never version credentials, DSNs, keys, data dumps, or real personal data.
 - Never print decrypted secrets.
 - Never print row values (keys included) in output, logs or errors: they may be
-  personal data. Name the table, column and row position instead.
+  personal data. Name the table, column and row position instead. One exception:
+  the `cdb-diff` report file, written only when the user asks for it with an
+  explicit option naming its path, holds the key values of the differing rows
+  and no other row value (DEC-024).
 - ConciliumDb does not mask or anonymize; never present it as doing so.
 - Never log credentials or JDBC secrets.
 - Treat synchronization, SQL hooks, deletes and data copies as destructive.
