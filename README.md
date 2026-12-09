@@ -239,7 +239,7 @@ The merge needs both streams in the same order, and it needs to know that order 
 | `NULL` | first | `NULLS FIRST` | `NULLS FIRST` |
 
 - On Oracle `''` is `NULL`; a key value that is `''` in a PostgreSQL source sorts with the `NULL`s when the target is Oracle, because the comparison uses the target's view of the value (see [Comparing values](#comparing-values)). An Oracle `CHAR` key compares blank-padded, as Oracle does; a PostgreSQL `char(n)` key ignores its trailing blanks, as PostgreSQL does (a trailing tab or line break stays significant in both).
-- A database whose character set does not sort in code point order under its binary sort (for example an Oracle single-byte set such as `WE8MSWIN1252`) cannot produce the canonical order for text keys: validation fails for such text keys. Oracle `NCHAR` and `NVARCHAR2` keys fail for the same reason: the national character sets (`AL16UTF16`, `UTF8`) sort characters outside the Basic Multilingual Plane in UTF-16 order, not code point order. Supporting them needs an external sort (see [Open questions](#open-questions)).
+- A database whose character set does not sort in code point order under its binary sort (for example an Oracle single-byte set such as `WE8MSWIN1252`) cannot produce the canonical order for text keys: validation fails for such text keys. Oracle `NCHAR` and `NVARCHAR2` keys fail for the same reason: the national character sets (`AL16UTF16`, `UTF8`) sort characters outside the Basic Multilingual Plane in UTF-16 order, not code point order. Supporting them needs an external sort, which is not implemented (see [Planned and deferred](#planned-and-deferred)).
 - Binary floating point, booleans, LOBs, intervals, `uuid`, `json`, arrays and other engine-specific or object types cannot be key columns, nor can Oracle text keys longer than the `NLSSORT` limit of 2000 bytes (`DATA_LENGTH`).
 - Key columns are never converted: a key must have the same type family on both sides, because a number and its text sort differently (`9` < `10`, but `'10'` < `'9'`) and the two streams would not be in the same order.
 - The order check of [How the merge works](#how-the-merge-works) guards every stream: an engine that does not deliver the canonical order fails the table instead of producing wrong inserts and deletes.
@@ -294,7 +294,7 @@ Columns of the same family are compared and written directly, under the rules ab
 
 A text written into a text column is the source value in the target's standard form above, so a new or changed row gets `'1'` for the number `1`; a target text that already holds the value in another notation (`'01'`) is not a difference (see [Comparing values](#comparing-values)). Conversions never depend on the locale, the time zone or the session settings of either database or of the JVM.
 
-Not converted automatically, because they need information the columns do not carry, and failing validation: a timestamp with time zone and one without (which zone?), text that encodes a boolean (`'Y'`/`'N'`, `'S'`/`'N'`, `'T'`/`'F'`), binary and text (which encoding?), and LOBs and their non-LOB counterparts of another family. See [Open questions](#open-questions).
+Not converted automatically, because they need information the columns do not carry, and failing validation: a timestamp with time zone and one without (which zone?), text that encodes a boolean (`'Y'`/`'N'`, `'S'`/`'N'`, `'T'`/`'F'`), binary and text (which encoding?), and LOBs and their non-LOB counterparts of another family. Declaring them per column is planned (see [Planned and deferred](#planned-and-deferred)).
 
 Engine-specific types (PostgreSQL `json`, `jsonb`, arrays, enums, `interval`, `inet`; Oracle `INTERVAL`, object types, `XMLTYPE`) are synchronized only between two databases of the same engine, in the engine's own text form, as InitiumDb does (InitiumDb DEC-018).
 
@@ -407,15 +407,18 @@ Each engine is a profile behind the engine contract: key order (`ORDER BY` expre
 - **No parallelism or resume support.**
 - **No distributed transactions.** Changes may be partially committed on failure.
 
-## Open questions
+## Planned and deferred
 
-The following items should be settled before considering this README an implementation contract:
+Decided, and not available yet:
 
-1. Whether `cdb-diff` should write an optional report file with the keys and column names of each difference (never values), given that keys may be personal data.
-2. Whether text keys in databases whose binary order is not code point order should be supported through an external sort spilled to disk.
-3. Whether very large tables across a network need a checksum mode (hashing key ranges on each side and merging only the ranges that differ).
-4. Whether conversions that need information the columns do not carry should be declared per column in the tables file: a time zone between timestamps with and without one, a value map for booleans stored as text (`'Y'`/`'N'`), an encoding between binary and text.
-5. Whether protected targets need more guard rails, such as a maximum number of deletes per table.
+- **Maximum number of deletes per table.** Deletes run at the end of the step as row locators, so their count is known before the first one. Above the limit the table's deletes are not run and the run fails; protected environments may carry a default limit. It prevents the deletes only: the inserts and updates of the step are already committed in batches (DEC-028).
+- **Per-column declared conversions.** A time zone between timestamps with and without one and a value map between a boolean and text (`'Y'`/`'N'`) first; an encoding between binary and text later. A value outside the map fails the table (DEC-027).
+- **Optional `cdb-diff` report file** with the keys and column names of each difference, never values. Off by default and written only to a path the user names. Keys may be personal data, so the file needs the protection of the data it describes (DEC-024).
+
+Decided against for now, to be revisited with a real case:
+
+- **External sort** for text keys in databases whose binary order is not code point order. Such tables fail validation (DEC-025).
+- **Checksum mode** for very large tables across a network (DEC-026).
 
 ## Security
 

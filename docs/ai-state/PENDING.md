@@ -5,4 +5,6 @@ States: `OPEN`, `IN_PROGRESS`, `DEFERRED`, `FUTURE`. Remove when resolved.
 | ID | Status | Pending | Owner artifact | Next action |
 |---|---|---|---|---|
 | PEND-005 | OPEN | Distribution and release: assembly, launchers, `DistributionIT`, `release.yml`, CI coverage summary and container jobs (per engine and cross-engine) | `pom.xml`, `src/assembly`, `src/main/dist/bin`, `.github/workflows/` | The four commands run now (`cli/`): add the assembly, launchers and `DistributionIT` for them |
-| PEND-006 | OPEN | Settle the README open questions 1 to 5 (diff report file, external sort, checksum mode, per-column declared conversions, more guard rails for protected targets) | `README.md` > Open questions | Owner decides; record each as a DEC |
+| PEND-009 | OPEN | Implement the maximum number of deletes per table (DEC-028) | `core/TableWriter.java`, `core/JobRunner.java`, `README.md` | Settle the tables-file syntax, the percentage option and the default for protected environments |
+| PEND-010 | OPEN | Implement per-column declared conversions, phase 1: time zone and boolean value map (DEC-027); phase 2: binary and text encoding | `core/TypeConversions.java`, `README.md` > Tables file | Settle the syntax and validation of the declarations |
+| PEND-011 | OPEN | Implement the optional `cdb-diff` report file with keys and column names, never values (DEC-024) | `cli/`, `core/`, `README.md` | Settle the option name and the file format |
