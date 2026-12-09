@@ -411,7 +411,6 @@ The following items should be settled before considering this README an implemen
 3. Whether very large tables across a network need a checksum mode (hashing key ranges on each side and merging only the ranges that differ).
 4. Whether conversions that need information the columns do not carry should be declared per column in the tables file: a time zone between timestamps with and without one, a value map for booleans stored as text (`'Y'`/`'N'`), an encoding between binary and text.
 5. Whether protected targets need more guard rails, such as a maximum number of deletes per table.
-6. Whether ConciliumDb and InitiumDb should share a library for secrets, configuration names, hooks and engine profiles.
 
 ## Security
 
