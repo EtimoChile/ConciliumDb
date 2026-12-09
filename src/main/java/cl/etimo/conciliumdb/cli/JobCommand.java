@@ -75,7 +75,8 @@ final class JobCommand {
     }
     JobRunner.Side source =
         side(sourceLayout, job.sourceAliases(), env, sourcePrefix, homeDir, out);
-    return new JobRunner(job, source, target, engines, out, err);
+    return new JobRunner(
+        job, source, target, engines, out, err, writes ? cli.value("--confirm") : null);
   }
 
   private static JobRunner.Side side(

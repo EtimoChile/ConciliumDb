@@ -15,8 +15,11 @@ import java.util.Set;
  * name) and every other file name is fixed by convention: per transfer {@code
  * <SOURCE>.<TARGET>.tables.yml} and the optional hooks {@code <SOURCE>.<TARGET>.pre.sql} and {@code
  * <SOURCE>.<TARGET>.post.sql} (DEC-004).
+ *
+ * @param preflight whether the counting pass that checks the limits runs ({@code preflight} in
+ *     {@code job.yml}, default {@code true}, DEC-028)
  */
-public record JobConfig(String name, Path dir, List<Transfer> transfers) {
+public record JobConfig(String name, Path dir, List<Transfer> transfers, boolean preflight) {
 
   /** Name of the job file inside the job directory. */
   public static final String FILE = "job.yml";
@@ -102,7 +105,15 @@ public record JobConfig(String name, Path dir, List<Transfer> transfers) {
       }
       transfers.add(transfer);
     }
-    return new JobConfig(String.valueOf(dir.getFileName()), dir, List.copyOf(transfers));
+    JsonNode preflight = root.get("preflight");
+    if (preflight != null && !preflight.isBoolean()) {
+      throw new ConciliumDbException("'preflight' in " + file + " must be true or false.");
+    }
+    return new JobConfig(
+        String.valueOf(dir.getFileName()),
+        dir,
+        List.copyOf(transfers),
+        preflight == null || preflight.asBoolean());
   }
 
   /** {@code transfers} was called {@code steps}: say so instead of reporting a missing list. */

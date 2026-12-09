@@ -195,8 +195,8 @@ class ApplyTest {
     write(config, yaml.replaceAll("jdbc:h2:mem:t\\w+", source));
     db.source("INSERT INTO CUSTOMER VALUES (1, 'a')");
 
-    // When
-    CliRun run = db.sync();
+    // When (the source database has no unprotection marker, so the target is confirmed)
+    CliRun run = db.sync("--confirm", "qa");
 
     // Then
     assertThat(run.exitCode()).isEqualTo(1);

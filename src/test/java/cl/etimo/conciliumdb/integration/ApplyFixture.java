@@ -73,6 +73,12 @@ public final class ApplyFixture {
     String[] args = {
       "--job", job.toString(), "--environment", "it", "--config-dir", config.toString()
     };
+    if (sync) {
+      // the disposable databases carry no unprotection marker (DEC-031)
+      args = java.util.Arrays.copyOf(args, args.length + 2);
+      args[args.length - 2] = "--confirm";
+      args[args.length - 1] = "it";
+    }
     ByteArrayOutputStream out = new ByteArrayOutputStream();
     ByteArrayOutputStream err = new ByteArrayOutputStream();
     try (PrintStream o = new PrintStream(out, true, StandardCharsets.UTF_8);

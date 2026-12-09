@@ -10,6 +10,7 @@ import java.sql.Connection;
 import java.sql.PreparedStatement;
 import java.sql.ResultSet;
 import java.sql.SQLException;
+import java.sql.Statement;
 import java.sql.Types;
 import java.time.Instant;
 import java.time.LocalDate;
@@ -39,6 +40,28 @@ public interface DatabaseEngine {
    */
   Optional<TableDescription> describe(Connection connection, String schema, String table)
       throws SQLException;
+
+  /** Table, in the schema of the connected user, whose row releases the automatic protection. */
+  String UNPROTECTION_TABLE = "CDB_UNPROTECTED";
+
+  /**
+   * The environment name held by the single row of {@link #UNPROTECTION_TABLE} (DEC-031), read with
+   * standard SQL that every supported engine resolves in the connected user's schema. Empty when
+   * the table does not exist, the user cannot see it, it cannot be read, or it does not hold
+   * exactly one row: in every such case the database stays protected. Never writes.
+   */
+  default Optional<String> unprotectionMarker(Connection connection) {
+    try (Statement statement = connection.createStatement();
+        ResultSet rows = statement.executeQuery("SELECT ENVIRONMENT FROM " + UNPROTECTION_TABLE)) {
+      if (!rows.next()) {
+        return Optional.empty();
+      }
+      String environment = rows.getString(1);
+      return rows.next() ? Optional.empty() : Optional.ofNullable(environment);
+    } catch (SQLException e) {
+      return Optional.empty();
+    }
+  }
 
   /**
    * The {@code ORDER BY} expression of a key column, {@code quotedColumn} being its quoted name,

@@ -150,12 +150,15 @@ jobs/
 
 ```yaml
 version: 1
+preflight: true        # optional, default true: see "Limits" in the tables file
 transfers:
   - source: CRM
     target: CRM
   - source: GL
     target: GL_COPY
 ```
+
+`preflight: false` turns off the counting pass that checks the limits (see [Limits](#limits)) for the whole job, not for any one transfer; the limits are then not checked and `cdb-sync` prints `Limits not checked` for each transfer that has some. It must be `true` or `false`.
 
 Each transfer pairs a source alias with a target alias and reconciles the target with the source, which does not change. The key was called `steps` before: a `job.yml` that still has it fails, naming `transfers`. For each transfer the job directory holds:
 
@@ -210,6 +213,7 @@ Per table:
 | `delete` | `false` | delete target rows of the scope that the source does not have |
 | `columns` | none | map of source column to target column, for names that `nameCase` does not produce |
 | `exclude` | none | source columns not synchronized (neither compared nor written) |
+| `limits` | none | most inserts, updates and deletes `cdb-sync` may apply to the table: see [Limits](#limits) |
 
 An unknown field fails the file, so that a misspelled option is never silently ignored.
 
@@ -218,6 +222,26 @@ An unknown field fails the file, so that a misspelled option is never silently i
 `hint` and `targetHint` are sent as written inside a `/*+ ... */` comment on the read of their side; the engine decides where the comment goes: right after `SELECT` on Oracle, and before the statement on PostgreSQL, where it takes effect only if the [pg_hint_plan](https://github.com/ossc-db/pg_hint_plan) extension is loaded (otherwise it is an ordinary comment). They apply only to the reads, never to the inserts, updates and deletes on the target. `targetHint` does not default to `hint`, because a hint is specific to one engine and one database's plan. A hint that contains `/*` or `*/` fails validation. ConciliumDb does not check a hint's meaning: Oracle silently ignores an invalid hint and pg_hint_plan only reports it as a message, so look at the plan to confirm it is used. A hint changes how rows are read, never which rows: the scope is `where`/`targetWhere` and the order is the key order, which every stream is checked against.
 
 The order of `tables` is significant: inserts and updates are applied table by table in that order (parents before children), deletes in the reverse order at the end of the transfer.
+
+### Limits
+
+A wrong `where`, an empty source or swapped environments make inserts and updates as harmful as deletes, so `limits` bounds each kind of change of a table:
+
+```yaml
+tables:
+  - name: CUSTOMER
+    delete: true
+    limits:
+      inserts: unlimited          # a first load into an empty target
+      updates: 5%                 # of the larger of the source and target rows in scope
+      deletes: {max: 100, percent: 5}   # both must hold
+```
+
+Each of `inserts`, `updates` and `deletes` is optional (a kind without a limit is not checked) and is a number of rows (`100`, `0` allows none), a percentage between 0 and 100 (`5%`), both (`{max: 100, percent: 5}`, and each must hold) or `unlimited`. The percentage is of `max(source rows, target rows)` within the scope of `where` and `targetWhere`, the same base for every kind, so an empty source (all deletes) and an empty target (all inserts) both reach 100%. Unknown kinds or fields fail the file.
+
+When a limit applies, `cdb-sync` first runs a read-only counting pass, in a snapshot of its own that ends before the pre hook: it counts what `cdb-diff` would find, without writing. If a count exceeds its limit the transfer fails (exit `1`) before anything is written, naming the table, the kind, the count and the limit, never keys or values; earlier transfers stay committed. Otherwise the transfer is applied as usual. The pass reads both sides twice, and the counts describe the target before any hook: what a hook changes is not limited. Without any limit no pass runs, and `cdb-diff` never checks limits. `preflight: false` in `job.yml` turns the pass off.
+
+A protected environment can declare default limits, see [Protected environments](#protected-environments).
 
 ### Names across engines
 
@@ -366,6 +390,17 @@ protected: true
 - `cdb-sync` refuses to run, before reading any row, when a target alias resolves in a protected environment and `--confirm` does not name that environment exactly (`--confirm prod`). The confirmation names the environment, not a yes/no answer, so a command copied from another environment does not pass.
 - `cdb-diff` never needs it, since it writes nothing; reading a protected environment as a source needs no confirmation either.
 - `CDB_PROTECTED=true` protects the target environment as well, which covers an environment whose databases all come from environment variables and that has no file. The variable can only add protection: `CDB_PROTECTED=false` does not lift `protected: true` from a file, and any value other than `true` or `false`, an empty one included, fails.
+- `limits:` next to `protected: true` sets the default [limits](#limits) of every table of the environment, with the same syntax; each kind a table does not declare takes the default, and a table's own value wins, `unlimited` included. `limits` without `protected: true` fails. The defaults are those of the target environment.
+- **Automatic protection by database.** A target database is protected unless it proves otherwise: before writing, `cdb-sync` looks for a table `CDB_UNPROTECTED` in the schema of the user it connects as, with exactly one row whose `ENVIRONMENT` column holds the name given in `--environment`. Without it (or if the user cannot see or read it, if it holds several rows, or if it names another environment), the database is treated as protected: `--confirm <environment>` is required and the default limits below apply, even if the environment file does not say `protected: true`. With the marker, the configuration decides: `protected: true` or `CDB_PROTECTED` still protect, and the marker never removes them. The environment name inside the marker keeps a clone of another environment's database protected. ConciliumDb never creates or changes the marker: a DBA releases a database on purpose, for example:
+
+  ```sql
+  CREATE TABLE CDB_UNPROTECTED (ENVIRONMENT VARCHAR(100) NOT NULL);
+  INSERT INTO CDB_UNPROTECTED VALUES ('qa');
+  COMMIT;
+  ```
+
+  The check runs for every transfer before anything is written; `cdb-diff` does not need the marker.
+- **A protected environment or database always limits the changes**, even without `limits:` (also one protected only by `CDB_PROTECTED`, or by a missing marker): each kind that neither the table nor the environment declares is limited to 10% for deletes and 50% for inserts and updates. A first load into an empty target, or a table that legitimately changes more, needs `unlimited` for that kind, in the table or in the environment's `limits`. An environment that is not protected has no limit unless a table declares one.
 - The recommended practice for protected targets is to run `cdb-diff` first and review its counts, then `cdb-sync` with `--confirm`, and to use an account that holds only the privileges of the job (`DELETE` only on tables with `delete: true`).
 
 ## Connections and secrets
@@ -411,7 +446,6 @@ Each engine is a profile behind the engine contract: key order (`ORDER BY` expre
 
 Decided, and not available yet:
 
-- **Limits on the number of changes.** Before a transfer writes anything, and before its pre hook, a read-only pass counts the inserts, updates and deletes of each table that it would apply, inside the transfer's snapshot. If a count exceeds its limit the transfer fails with its target untouched; earlier transfers stay committed. A table declares its limits in `limits:`, each of `inserts`, `updates` and `deletes` as a number (`100`), a percentage (`5%`) of the larger of the source and target rows in scope, both (`{max: 100, percent: 5}`, and each must hold) or `unlimited`, for a first load. A protected environment declares default limits with the same block next to `protected: true`; a table's own value wins. The pass reads both sides twice, so `preflight: false` in `job.yml` turns it off for the whole job once it is trusted, and the limits are then not checked (DEC-028).
 - **Per-column declared conversions.** A time zone between timestamps with and without one and a value map between a boolean and text (`'Y'`/`'N'`) first; an encoding between binary and text later. A value outside the map fails the table (DEC-027).
 - **Optional `cdb-diff` report file** with the table, the kind of difference, the row position and the names of the differing columns, never values or keys. Off by default and written only to a path the user names. The file still describes real rows, so it needs the protection of the data it describes (DEC-024).
 

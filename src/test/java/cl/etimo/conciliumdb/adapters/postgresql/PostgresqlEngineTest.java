@@ -262,4 +262,33 @@ class PostgresqlEngineTest {
     assertThat(engine.errorSubject(value)).isEmpty();
     assertThat(engine.errorSubject(plain)).isEmpty();
   }
+
+  @Test
+  void unprotectionMarkerIsTheEnvironmentNamedByTheSingleRowOfTheTable() throws SQLException {
+    // Spec: README.md > Protected environments (unprotection marker), DEC-031
+    // Given
+    Connection connection = mock(Connection.class);
+    Statement statement = mock(Statement.class);
+    ResultSet rows = mock(ResultSet.class);
+    when(connection.createStatement()).thenReturn(statement);
+    when(statement.executeQuery(contains("CDB_UNPROTECTED"))).thenReturn(rows);
+    when(rows.next()).thenReturn(true, false);
+    when(rows.getString(1)).thenReturn("qa");
+
+    // When / Then
+    assertThat(new PostgresqlEngine().unprotectionMarker(connection)).contains("qa");
+  }
+
+  @Test
+  void unprotectionMarkerIsAbsentWhenTheTableCannotBeRead() throws SQLException {
+    // Spec: README.md > Protected environments: a missing or invisible table protects
+    // Given
+    Connection connection = mock(Connection.class);
+    Statement statement = mock(Statement.class);
+    when(connection.createStatement()).thenReturn(statement);
+    when(statement.executeQuery(contains("CDB_UNPROTECTED"))).thenThrow(new SQLException("gone"));
+
+    // When / Then
+    assertThat(new PostgresqlEngine().unprotectionMarker(connection)).isEmpty();
+  }
 }

@@ -43,6 +43,7 @@ final class Workbench implements AutoCloseable {
       this.targetUrl = "jdbc:h2:mem:t" + id;
       this.source = DriverManager.getConnection(sourceUrl, "sa", "");
       this.target = DriverManager.getConnection(targetUrl, "sa", "");
+      marker("qa");
       write(job.resolve("job.yml"), "version: 1\ntransfers:\n  - source: SRC\n    target: TGT\n");
       environment(false);
     } catch (IOException e) {
@@ -52,11 +53,33 @@ final class Workbench implements AutoCloseable {
     }
   }
 
+  /** Releases the automatic protection of the target for {@code environment} (DEC-031). */
+  void marker(String environment) {
+    unmarked();
+    target(
+        "CREATE TABLE CDB_UNPROTECTED (ENVIRONMENT VARCHAR(100))",
+        "INSERT INTO CDB_UNPROTECTED VALUES ('" + environment + "')");
+  }
+
+  /** Removes the marker, so that the target is protected automatically. */
+  void unmarked() {
+    target("DROP TABLE IF EXISTS CDB_UNPROTECTED");
+  }
+
+  void job(String yaml) {
+    write(job.resolve("job.yml"), yaml);
+  }
+
   void environment(boolean isProtected) {
+    environment(isProtected ? "protected: true\n" : "");
+  }
+
+  /** The environment file with {@code top} lines after {@code environment: qa}. */
+  void environment(String top) {
     write(
         config.resolve("qa.yml"),
         "version: 1\nenvironment: qa\n"
-            + (isProtected ? "protected: true\n" : "")
+            + top
             + "databases:\n"
             + database("SRC", sourceUrl)
             + database("TGT", targetUrl));

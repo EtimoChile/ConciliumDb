@@ -32,12 +32,14 @@ public final class JobRunner {
   /** A table of the transfer being run, with what is still to be printed about it. */
   private static final class Work {
     private final TablePlan plan;
+    private final Limits limits;
     private Merge.Counts counts;
     private TableWriter writer;
     private long nanos;
 
-    Work(TablePlan plan) {
+    Work(TablePlan plan, Limits limits) {
       this.plan = plan;
+      this.limits = limits;
     }
   }
 
@@ -49,20 +51,26 @@ public final class JobRunner {
   private final Function<String, DatabaseEngine> engines;
   private final PrintStream out;
   private final PrintStream err;
+  private final String confirmation;
 
+  /**
+   * @param confirmation the environment named by {@code --confirm}, or {@code null}
+   */
   public JobRunner(
       JobConfig job,
       Side source,
       Side target,
       Function<String, DatabaseEngine> engines,
       PrintStream out,
-      PrintStream err) {
+      PrintStream err,
+      String confirmation) {
     this.job = job;
     this.source = source;
     this.target = target;
     this.engines = engines;
     this.out = out;
     this.err = err;
+    this.confirmation = confirmation;
   }
 
   /** Compares every transfer; writes nothing and runs no hooks. */
@@ -78,6 +86,8 @@ public final class JobRunner {
   private Result run(boolean apply) {
     long differences = 0;
     long missed = 0;
+    // every target database is checked before anything is written
+    List<Boolean> unmarked = apply ? unmarkedTargets() : List.of();
     for (JobConfig.Transfer transfer : job.transfers()) {
       String label =
           transfer.source()
@@ -92,7 +102,8 @@ public final class JobRunner {
               + " of "
               + job.transfers().size();
       try {
-        Result result = transfer(transfer, label, apply);
+        Result result =
+            transfer(transfer, label, apply, apply && unmarked.get(transfer.position() - 1));
         differences += result.differences();
         missed += result.missed();
       } catch (ConciliumDbException e) {
@@ -103,7 +114,49 @@ public final class JobRunner {
     return new Result(differences, missed);
   }
 
-  private Result transfer(JobConfig.Transfer transfer, String label, boolean apply) {
+  /**
+   * Whether the target database of each transfer lacks the unprotection marker of the target
+   * environment (DEC-031). Such a database is protected: writing to it needs {@code --confirm}
+   * naming the environment, like a protected environment, and it gets the default limits.
+   */
+  private List<Boolean> unmarkedTargets() {
+    String environment = target.environment().environment();
+    List<Boolean> unmarked = new ArrayList<>();
+    for (JobConfig.Transfer transfer : job.transfers()) {
+      DatabaseEngine engine =
+          engines.apply(target.environment().database(transfer.target()).engine());
+      boolean missing;
+      try (Connection connection = target.connections().resolve(transfer.target())) {
+        missing = !engine.unprotectionMarker(connection).filter(environment::equals).isPresent();
+      } catch (SQLException e) {
+        throw new ConciliumDbException(
+            "database error (SQLState "
+                + e.getSQLState()
+                + ", error code "
+                + e.getErrorCode()
+                + ").");
+      }
+      if (missing && !environment.equals(confirmation)) {
+        throw new ConciliumDbException(
+            "Database '"
+                + transfer.target()
+                + "' of environment '"
+                + environment
+                + "' is protected: it has no "
+                + DatabaseEngine.UNPROTECTION_TABLE
+                + " table (visible to its user) with one row naming '"
+                + environment
+                + "'. Add --confirm "
+                + environment
+                + " to write to it.");
+      }
+      unmarked.add(missing);
+    }
+    return unmarked;
+  }
+
+  private Result transfer(
+      JobConfig.Transfer transfer, String label, boolean apply, boolean unmarked) {
     long start = System.nanoTime();
     TablesConfig tables = TablesConfig.load(transfer.tables());
     EnvironmentConfig.DatabaseSettings from = source.environment().database(transfer.source());
@@ -117,7 +170,8 @@ public final class JobRunner {
         Connection targetReader = target.connections().resolve(transfer.target());
         Connection writer = apply ? target.connections().resolve(transfer.target()) : null) {
       List<Work> works =
-          validate(tables, from, to, sourceEngine, targetEngine, sourceReader, targetReader);
+          validate(
+              tables, from, to, sourceEngine, targetEngine, sourceReader, targetReader, unmarked);
       for (Work work : works) {
         if (!work.plan.untouched().isEmpty()) {
           out.println(
@@ -125,6 +179,9 @@ public final class JobRunner {
                   + ": target columns left untouched: "
                   + String.join(", ", work.plan.untouched()));
         }
+      }
+      if (apply) {
+        checkLimits(works, sourceEngine, targetEngine, sourceReader, targetReader);
       }
       HookVariables variables = new HookVariables(targetEngine);
       if (apply) {
@@ -199,6 +256,78 @@ public final class JobRunner {
     }
   }
 
+  /**
+   * Counts what the transfer would change and fails when a count exceeds its limit (DEC-028). It
+   * reads both sides in a snapshot of its own, which ends before the pre hook, and writes nothing,
+   * so a failure leaves the target untouched. Without a limit, or with {@code preflight: false},
+   * nothing is counted.
+   */
+  private void checkLimits(
+      List<Work> works,
+      DatabaseEngine sourceEngine,
+      DatabaseEngine targetEngine,
+      Connection sourceReader,
+      Connection targetReader)
+      throws SQLException {
+    List<Work> limited = works.stream().filter(w -> w.limits.bounded()).toList();
+    if (limited.isEmpty()) {
+      return;
+    }
+    if (!job.preflight()) {
+      out.println("Limits not checked: 'preflight' is false in job.yml.");
+      return;
+    }
+    snapshot(sourceEngine, sourceReader, "source", tables(limited, true));
+    snapshot(targetEngine, targetReader, "target", tables(limited, false));
+    List<String> exceeded = new ArrayList<>();
+    for (Work work : limited) {
+      TablePlan plan = work.plan;
+      Merge.Counts counts;
+      try (TableRows from = TableRows.open(sourceReader, plan, sourceEngine, true);
+          TableRows to = TableRows.open(targetReader, plan, targetEngine, false)) {
+        counts =
+            Merge.run(
+                plan.name(),
+                order(plan, targetEngine),
+                plan.uniqueKey(),
+                plan.delete(),
+                from,
+                to,
+                (s, t) -> same(plan, s, t),
+                new Merge.Changes() {
+                  @Override
+                  public void insert(Merge.Row row) {}
+
+                  @Override
+                  public void update(Merge.Row row, Merge.Row existing) {}
+
+                  @Override
+                  public void delete(Merge.Row existing) {}
+                });
+      }
+      String violations =
+          work.limits.violations(counts, Math.max(counts.source(), counts.target()));
+      if (!violations.isEmpty()) {
+        exceeded.add("Table '" + plan.name() + "': " + violations);
+      }
+    }
+    sourceReader.rollback();
+    targetReader.rollback();
+    if (!exceeded.isEmpty()) {
+      throw new ConciliumDbException(
+          "limits exceeded, nothing was written to the target: "
+              + String.join("; ", exceeded)
+              + ".");
+    }
+  }
+
+  private static KeyOrder order(TablePlan plan, DatabaseEngine targetEngine) {
+    return new KeyOrder(
+        plan.key().stream()
+            .map(i -> targetEngine.keyComparator(plan.columns().get(i).target().type()))
+            .toList());
+  }
+
   /** Every table of the transfer is checked on both sides before any row is read. */
   private List<Work> validate(
       TablesConfig tables,
@@ -207,7 +336,8 @@ public final class JobRunner {
       DatabaseEngine sourceEngine,
       DatabaseEngine targetEngine,
       Connection sourceReader,
-      Connection targetReader) {
+      Connection targetReader,
+      boolean unmarked) {
     List<Work> works = new ArrayList<>();
     for (TablesConfig.Table table : tables.tables()) {
       TableDescription sourceTable =
@@ -228,7 +358,10 @@ public final class JobRunner {
         throw new ConciliumDbException(
             "Table '" + table.name() + "': the source and the target are the same table.");
       }
-      works.add(new Work(TablePlan.of(tables, table, targetEngine, sourceTable, targetTable)));
+      works.add(
+          new Work(
+              TablePlan.of(tables, table, targetEngine, sourceTable, targetTable),
+              table.limits().over(target.environment().defaultLimits(unmarked))));
     }
     return works;
   }
@@ -328,11 +461,7 @@ public final class JobRunner {
             ? null
             : new TableWriter(writerConnection, targetEngine, plan, err::println);
     work.writer = writer;
-    KeyOrder order =
-        new KeyOrder(
-            plan.key().stream()
-                .map(i -> targetEngine.keyComparator(plan.columns().get(i).target().type()))
-                .toList());
+    KeyOrder order = order(plan, targetEngine);
     try (writer;
         TableRows from = TableRows.open(sourceReader, plan, sourceEngine, true);
         TableRows to = TableRows.open(targetReader, plan, targetEngine, false)) {
