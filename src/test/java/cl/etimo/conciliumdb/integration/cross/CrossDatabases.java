@@ -90,6 +90,7 @@ final class CrossDatabases {
               container.getJdbcUrl(),
               container.getUsername(),
               container.getPassword());
+      ApplyFixture.release(postgresqlServer);
       postgresql =
           new Database(
               "PostgreSQL",

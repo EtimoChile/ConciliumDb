@@ -51,8 +51,11 @@ public final class ApplyFixture {
             + database("TGT", target));
   }
 
-  /** Gives the disposable target its unprotection marker for {@code it} (DEC-031). */
-  private static void release(Server server) {
+  /**
+   * Gives the disposable target its unprotection marker for {@code it} (DEC-031). A PostgreSQL test
+   * calls this before opening its own connection, so that the session gets the pinned search_path.
+   */
+  public static void release(Server server) {
     try (Connection connection =
             DriverManager.getConnection(server.jdbcUrl(), server.username(), server.password());
         Statement statement = connection.createStatement()) {
@@ -61,6 +64,8 @@ public final class ApplyFixture {
         // The adapter reads the marker from the schema named after the user, not search_path.
         String schema = "\"" + server.username() + "\"";
         statement.execute("CREATE SCHEMA IF NOT EXISTS " + schema);
+        // Creating that schema would move unqualified test tables into it under "$user", public.
+        statement.execute("ALTER ROLE " + schema + " SET search_path TO public");
         table = schema + ".CDB_UNPROTECTED";
       }
       try {
