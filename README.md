@@ -80,7 +80,7 @@ Each release attaches `conciliumdb-<version>-dist.zip`, `conciliumdb-<version>-d
 ## Commands
 
 ```bash
-cdb-diff --job path/to/jobs/crm-to-qa --environment qa [--source-environment dev] [--config-dir dir]
+cdb-diff --job path/to/jobs/crm-to-qa --environment qa [--source-environment dev] [--config-dir dir] [--report differences.csv]
 cdb-sync --job path/to/jobs/crm-to-qa --environment qa [--source-environment dev] [--config-dir dir] [--confirm qa]
 cdb-init --job path/to/jobs/crm-to-qa --environment qa --pair CRM:CRM [--pair oracle:GL:postgresql:GL ...] [--source-environment dev] [--config-dir dir]
 cdb-crypt --environment qa [--job path/to/jobs/crm-to-qa] [--config-dir dir]
@@ -106,6 +106,24 @@ Transfer CRM (dev) -> CRM (qa) 1 of 2: 2 table(s), 9 difference(s) in 2.31 s
 ```
 
 `cdb-diff` exits with `0` when every table is in sync, `2` when it finds at least one difference, and `1` on any failure, so a pipeline can use it as a check (`cdb-diff ... || [ $? -eq 2 ]` tolerates differences, plain `cdb-diff ...` requires none). It prints counts only, never values or keys.
+
+#### Difference report
+
+`--report <path>` also writes which rows differ to a CSV file (UTF-8, RFC 4180), one line per difference counted:
+
+```text
+source,target,table,difference,key,columns
+CRM,CRM,CUSTOMER,insert,"{""ID"":""1041""}",[]
+CRM,CRM,CUSTOMER,update,"{""ID"":""1007""}","[""EMAIL"",""STATUS""]"
+CRM,CRM,CUSTOMER,delete,"{""ID"":""993""}",[]
+```
+
+- `source` and `target` are the aliases of the transfer, `table` the source table, and `difference` is `insert`, `update` or `delete`.
+- `key` is a JSON object from each key column, by its source name, to its value as the target stores it: a string, or `null` for `NULL`. Numbers are written without exponent, dates and times in ISO 8601 (`2026-01-31T00:00`, with `Z` for a timestamp with time zone) and binary values in hexadecimal. With a declared key that is not unique, it names a group of rows, not one row.
+- `columns` is a JSON array of the source names of the columns that differ in an update, and empty otherwise.
+- No other value is written: the file holds keys, never the values of other columns.
+
+The file is written only when `--report` is given, and only to that path: `cdb-diff` never overwrites a file, so it fails before reading when the path exists or cannot be created, and a run that fails removes the report. A process that is killed or interrupted cannot remove it: a report is complete only when `cdb-diff` printed its closing `Report:` line. Keys can be personal data: protect the file as the data it describes, and delete it when it is no longer needed. On POSIX file systems it is created readable by its owner only; on others it takes the permissions of its directory.
 
 ### `cdb-sync`
 
@@ -464,7 +482,6 @@ Each engine is a profile behind the engine contract: key order (`ORDER BY` expre
 Decided, and not available yet:
 
 - **Per-column declared conversions.** A time zone between timestamps with and without one and a value map between a boolean and text (`'Y'`/`'N'`) first; an encoding between binary and text later. A value outside the map fails the table (DEC-027).
-- **Optional `cdb-diff` report file** with the table, the kind of difference, the key of the row and the names of the differing columns, and no other values. Off by default and written only to a path the user names. Keys can be personal data, so the file needs the protection of the data it describes (DEC-024).
 
 Decided against for now, to be revisited with a real case:
 

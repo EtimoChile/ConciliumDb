@@ -1,6 +1,7 @@
 package cl.etimo.conciliumdb.cli;
 
 import cl.etimo.conciliumdb.core.ConciliumDbException;
+import cl.etimo.conciliumdb.core.DiffReport;
 import cl.etimo.conciliumdb.core.JobRunner;
 import cl.etimo.conciliumdb.db.DatabaseEngine;
 import cl.etimo.conciliumdb.db.Engines;
@@ -14,7 +15,7 @@ public final class CdbDiff {
 
   static final String USAGE =
       "Usage: cdb-diff --job path/to/job-dir --environment qa [--source-environment dev]"
-          + " [--config-dir dir]";
+          + " [--config-dir dir] [--report differences.csv]";
 
   private CdbDiff() {}
 
@@ -62,8 +63,18 @@ public final class CdbDiff {
       return 1;
     }
     try {
-      JobRunner.Result result =
-          JobCommand.runner(cli, false, env, homeDir, engines, out, err).compare();
+      JobRunner runner = JobCommand.runner(cli, false, env, homeDir, engines, out, err);
+      String path = cli.value("--report");
+      JobRunner.Result result;
+      if (path == null) {
+        result = runner.compare();
+      } else {
+        // created before any database is read, and removed unless the compare completes
+        try (DiffReport report = DiffReport.create(Path.of(path))) {
+          result = runner.compare(report);
+          out.println("Report: " + report.complete() + " difference(s) written to " + path);
+        }
+      }
       return result.differences() == 0 ? 0 : 2;
     } catch (ConciliumDbException e) {
       err.println("cdb-diff: " + e.getMessage());

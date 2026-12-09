@@ -53,6 +53,9 @@ public final class JobRunner {
   private final PrintStream err;
   private final String confirmation;
 
+  /** The difference report of the running compare, or {@code null}. */
+  private DiffReport differenceReport;
+
   /**
    * @param confirmation the environment named by {@code --confirm}, or {@code null}
    */
@@ -73,9 +76,19 @@ public final class JobRunner {
     this.confirmation = confirmation;
   }
 
-  /** Compares every transfer; writes nothing and runs no hooks. */
+  /** Compares every transfer; writes nothing to the databases and runs no hooks. */
   public Result compare() {
     return run(false);
+  }
+
+  /** Like {@link #compare()}, also listing every difference in {@code report}. */
+  public Result compare(DiffReport report) {
+    differenceReport = report;
+    try {
+      return run(false);
+    } finally {
+      differenceReport = null;
+    }
   }
 
   /** Synchronizes every transfer. */
@@ -197,7 +210,7 @@ public final class JobRunner {
       boolean done = false;
       try {
         for (Work work : works) {
-          merge(work, sourceEngine, targetEngine, sourceReader, targetReader, writer);
+          merge(transfer, work, sourceEngine, targetEngine, sourceReader, targetReader, writer);
           if (work.writer == null || !work.writer.hasDeletes()) {
             report(work, apply);
           }
@@ -448,6 +461,7 @@ public final class JobRunner {
 
   /** Merges one table; with a writer connection, applies the differences. */
   private void merge(
+      JobConfig.Transfer transfer,
       Work work,
       DatabaseEngine sourceEngine,
       DatabaseEngine targetEngine,
@@ -481,6 +495,9 @@ public final class JobRunner {
                   if (writer != null) {
                     writer.insert(values);
                   }
+                  if (differenceReport != null) {
+                    differenceReport.add(transfer, plan, "insert", row.key(), List.of());
+                  }
                 }
 
                 @Override
@@ -490,12 +507,19 @@ public final class JobRunner {
                   if (writer != null) {
                     writer.update(values, existing);
                   }
+                  if (differenceReport != null) {
+                    differenceReport.add(
+                        transfer, plan, "update", row.key(), differing(plan, row, existing));
+                  }
                 }
 
                 @Override
                 public void delete(Merge.Row existing) {
                   if (writer != null) {
                     writer.keepDelete(existing);
+                  }
+                  if (differenceReport != null) {
+                    differenceReport.add(transfer, plan, "delete", existing.key(), List.of());
                   }
                 }
               });
@@ -528,6 +552,17 @@ public final class JobRunner {
       }
     }
     return true;
+  }
+
+  /** The source names of the columns that make a pair of rows an update. */
+  private static List<String> differing(TablePlan plan, Merge.Row source, Merge.Row target) {
+    List<String> names = new ArrayList<>();
+    for (int i = 0; i < plan.columns().size(); i++) {
+      if (!plan.columns().get(i).key() && !matches(plan, i, source, target)) {
+        names.add(plan.columns().get(i).source().name());
+      }
+    }
+    return names;
   }
 
   private static boolean matches(TablePlan plan, int i, Merge.Row source, Merge.Row target) {

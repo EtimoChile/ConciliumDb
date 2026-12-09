@@ -30,9 +30,8 @@ final class JobCommand {
   static CliArgs parse(String[] args, boolean writes) {
     Set<String> options =
         new HashSet<>(Set.of("--job", "--environment", "--source-environment", "--config-dir"));
-    if (writes) {
-      options.add("--confirm");
-    }
+    // only a command that writes is confirmed; only one that does not reports the differences
+    options.add(writes ? "--confirm" : "--report");
     CliArgs cli = CliArgs.parse(args, options, Set.of());
     cli.require("--environment");
     cli.require("--job");
