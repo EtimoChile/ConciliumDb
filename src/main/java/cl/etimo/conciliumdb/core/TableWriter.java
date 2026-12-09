@@ -59,7 +59,7 @@ final class TableWriter implements AutoCloseable {
     this.plan = plan;
     this.log = log;
     this.table = quote(plan.targetSchema()) + "." + quote(plan.targetTable());
-    this.insertColumns = plan.columns().stream().filter(TablePlan.Column::inserted).toList();
+    this.insertColumns = plan.columns();
     this.updateColumns = plan.columns().stream().filter(TablePlan.Column::updated).toList();
   }
 
@@ -101,10 +101,8 @@ final class TableWriter implements AutoCloseable {
       }
       int index = 1;
       for (int i = 0; i < plan.columns().size(); i++) {
-        TablePlan.Column column = plan.columns().get(i);
-        if (column.inserted()) {
-          engine.bind(inserts.statement, index++, values.get(i), column.target().type());
-        }
+        engine.bind(
+            inserts.statement, index++, values.get(i), plan.columns().get(i).target().type());
       }
       if (lob) {
         inserted += inserts.statement.executeUpdate();

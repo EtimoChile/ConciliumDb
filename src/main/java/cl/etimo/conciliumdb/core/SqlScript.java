@@ -1,5 +1,6 @@
 package cl.etimo.conciliumdb.core;
 
+import cl.etimo.conciliumdb.db.DatabaseEngine;
 import java.util.ArrayList;
 import java.util.List;
 
@@ -7,11 +8,12 @@ import java.util.List;
  * Splits an SQL hook script into statements, as InitiumDb does.
  *
  * <p>Statements end with {@code ;}. Semicolons inside single-quoted literals, double-quoted
- * identifiers, line comments and block comments do not split. Comments are kept in the statement
- * exactly as written, because they can be meaningful to the database (optimizer hints, for
- * example); a chunk made only of comments and whitespace is not a statement and is dropped.
- * Procedural blocks (PL/SQL, dollar-quoted bodies) are not supported by design (InitiumDb DEC-007):
- * they would be split at their inner semicolons.
+ * identifiers, line comments, block comments and the engine's own quoted sections do not split.
+ * Comments are kept in the statement exactly as written, because they can be meaningful to the
+ * database (optimizer hints, for example); a chunk made only of comments and whitespace is not a
+ * statement and is dropped. Procedural blocks (PL/SQL, dollar-quoted bodies) are not supported by
+ * design (InitiumDb DEC-007): PL/SQL would be split at its inner semicolons, and a body holding one
+ * is refused.
  *
  * <p>Conditional execution (DEC-009, InitiumDb DEC-010) is a line comment before a statement:
  *
@@ -46,7 +48,7 @@ public final class SqlScript {
 
   private SqlScript() {}
 
-  public static List<Statement> statements(String script) {
+  public static List<Statement> statements(String script, DatabaseEngine engine) {
     List<Statement> statements = new ArrayList<>();
     StringBuilder current = new StringBuilder();
     Guard[] pending = new Guard[1];
@@ -54,7 +56,10 @@ public final class SqlScript {
     int n = script.length();
     while (i < n) {
       char c = script.charAt(i);
-      if (c == '\'' || c == '"') {
+      int section = script.startsWith("--", i) ? -1 : engine.quotedSectionEnd(script, i);
+      if (section > i) {
+        i = copySection(script, i, section, engine, current);
+      } else if (c == '\'' || c == '"') {
         i = copyQuoted(script, i, current);
       } else if (c == '-' && i + 1 < n && script.charAt(i + 1) == '-') {
         int end = script.indexOf('\n', i);
@@ -69,7 +74,7 @@ public final class SqlScript {
                     + SET
                     + ".");
           }
-          if (hasCode(current.toString())) {
+          if (hasCode(current.toString(), engine)) {
             throw new ConciliumDbException(SET + " must come between statements, not inside one.");
           }
           statements.add(new Statement(assignment, null, true));
@@ -79,7 +84,7 @@ public final class SqlScript {
           if (pending[0] != null) {
             throw new ConciliumDbException("Only one cdb directive is allowed per statement.");
           }
-          if (hasCode(current.toString())) {
+          if (hasCode(current.toString(), engine)) {
             throw new ConciliumDbException(
                 "A cdb directive must come before the statement it controls.");
           }
@@ -94,14 +99,14 @@ public final class SqlScript {
         current.append(script, i, end + 2);
         i = end + 2;
       } else if (c == ';') {
-        add(statements, current, pending);
+        add(statements, current, pending, engine);
         i++;
       } else {
         current.append(c);
         i++;
       }
     }
-    add(statements, current, pending);
+    add(statements, current, pending, engine);
     return statements;
   }
 
@@ -162,6 +167,24 @@ public final class SqlScript {
     return -1;
   }
 
+  /** Copies one of the engine's own quoted sections, which ends at {@code end}. */
+  private static int copySection(
+      String script, int start, int end, DatabaseEngine engine, StringBuilder out) {
+    if (end == DatabaseEngine.UNTERMINATED) {
+      throw new ConciliumDbException(
+          script.startsWith("/*", start)
+              ? "Unterminated comment in SQL script."
+              : "Unterminated string literal in SQL script.");
+    }
+    String section = script.substring(start, end);
+    if (engine.procedureBody(script, start) && section.indexOf(';') >= 0) {
+      throw new ConciliumDbException(
+          "A quoted body holding ';' is not supported: hooks take no procedural blocks.");
+    }
+    out.append(section);
+    return end;
+  }
+
   /** Copies a single-quoted literal or double-quoted identifier; a doubled quote is an escape. */
   private static int copyQuoted(String script, int start, StringBuilder out) {
     char quote = script.charAt(start);
@@ -186,12 +209,13 @@ public final class SqlScript {
             : "Unterminated string literal in SQL script.");
   }
 
-  private static void add(List<Statement> statements, StringBuilder current, Guard[] pending) {
+  private static void add(
+      List<Statement> statements, StringBuilder current, Guard[] pending, DatabaseEngine engine) {
     String sql = current.toString().strip();
     current.setLength(0);
     Guard guard = pending[0];
     pending[0] = null;
-    if (hasCode(sql)) {
+    if (hasCode(sql, engine)) {
       statements.add(new Statement(sql, guard, false));
     } else if (guard != null) {
       throw new ConciliumDbException(
@@ -202,7 +226,7 @@ public final class SqlScript {
   }
 
   /** Returns {@code true} when the text has something other than whitespace and comments. */
-  private static boolean hasCode(String text) {
+  private static boolean hasCode(String text, DatabaseEngine engine) {
     int i = 0;
     int n = text.length();
     while (i < n) {
@@ -213,7 +237,9 @@ public final class SqlScript {
         int eol = text.indexOf('\n', i);
         i = eol < 0 ? n : eol + 1;
       } else if (text.startsWith("/*", i)) {
-        i = text.indexOf("*/", i + 2) + 2;
+        // some engines nest comments
+        int nested = engine.quotedSectionEnd(text, i);
+        i = nested > i ? nested : text.indexOf("*/", i + 2) + 2;
       } else {
         return true;
       }

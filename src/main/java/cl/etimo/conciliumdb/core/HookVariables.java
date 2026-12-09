@@ -173,7 +173,7 @@ public final class HookVariables {
     int i = 0;
     while (i < n) {
       char c = sql.charAt(i);
-      int quoted = engine.quotedSectionEnd(sql, i);
+      int quoted = Math.min(engine.quotedSectionEnd(sql, i), n);
       if (quoted > i) {
         out.append(sql, i, quoted);
         i = quoted;

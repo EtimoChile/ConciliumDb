@@ -218,4 +218,24 @@ class ApplyTest {
       throw new java.io.UncheckedIOException(e);
     }
   }
+
+  @Test
+  void aKeyComputedByTheTargetIsRefusedBeforeAnythingIsWritten() {
+    // Spec: README.md > Validation (no key column is computed by the target)
+    // Given
+    db.source("CREATE TABLE CALC (ID INTEGER PRIMARY KEY, BASE INTEGER)");
+    db.target(
+        "CREATE TABLE CALC (ID INTEGER GENERATED ALWAYS AS (BASE + 1) PRIMARY KEY,"
+            + " BASE INTEGER)");
+    db.source("INSERT INTO CALC VALUES (10, 1)");
+    db.tables("tables:\n  - name: CALC\n");
+
+    // When
+    CliRun run = db.sync();
+
+    // Then
+    assertThat(run.exitCode()).isEqualTo(1);
+    assertThat(run.err()).contains("key column 'ID' is computed by the target");
+    assertThat(db.targetRows("SELECT ID FROM CALC")).isEmpty();
+  }
 }

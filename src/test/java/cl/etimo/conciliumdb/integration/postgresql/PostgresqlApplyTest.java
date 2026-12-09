@@ -193,4 +193,70 @@ class PostgresqlApplyTest {
     assertThat(column("SELECT count(*) FROM hk_log WHERE t = 'o''brien \\ $$'"))
         .containsExactly("2");
   }
+
+  @Test
+  void aRejectedValueThatReadsLikeANameIsNotPrinted() throws SQLException {
+    // Spec: README.md > Errors, repeatability and observability
+    // Given
+    execute(
+        "CREATE TABLE leak_s (id integer PRIMARY KEY)",
+        "CREATE TABLE leak_t (id integer PRIMARY KEY)",
+        "CREATE TABLE leak_v (v text)",
+        "INSERT INTO leak_v VALUES ('constraint \"private-row-value\"')");
+    ApplyFixture job =
+        job().tables(pair("leak", "")).preHook("SELECT CAST(v AS integer) FROM leak_v;");
+
+    // When
+    ApplyFixture.Run sync = job.sync();
+
+    // Then
+    assertThat(sync.exitCode()).isEqualTo(1);
+    assertThat(sync.err())
+        .contains("pre hook statement 1 failed")
+        .doesNotContain("private-row-value");
+  }
+
+  @Test
+  void hooksMayUseEscapeStringsNestedCommentsAndDollarQuotes() throws SQLException {
+    // Spec: README.md > SQL hooks
+    // Given
+    execute(
+        "CREATE TABLE q_s (id integer PRIMARY KEY)",
+        "CREATE TABLE q_t (id integer PRIMARY KEY)",
+        "CREATE TABLE q_log (v text)");
+    ApplyFixture job =
+        job()
+            .tables(pair("q", ""))
+            .preHook(
+                "/* outer /* inner; */ still; comment */\n"
+                    + "INSERT INTO q_log VALUES (E'O\\'Brien; x');\n"
+                    + "INSERT INTO q_log VALUES ($$it's$$);\n");
+
+    // When
+    ApplyFixture.Run sync = job.sync();
+
+    // Then
+    assertThat(sync.exitCode()).as(sync.err()).isZero();
+    assertThat(column("SELECT v FROM q_log ORDER BY v COLLATE \"C\""))
+        .containsExactly("O'Brien; x", "it's");
+  }
+
+  @Test
+  void aComputedTargetKeyIsRefused() throws SQLException {
+    // Spec: README.md > Validation
+    // Given
+    execute(
+        "CREATE TABLE calc_s (id integer PRIMARY KEY, base integer)",
+        "CREATE TABLE calc_t (id integer GENERATED ALWAYS AS (base + 1) STORED PRIMARY KEY,"
+            + " base integer)",
+        "INSERT INTO calc_s VALUES (10, 1)");
+
+    // When
+    ApplyFixture.Run sync = job().tables(pair("calc", "")).sync();
+
+    // Then
+    assertThat(sync.exitCode()).isEqualTo(1);
+    assertThat(sync.err()).contains("is computed by the target");
+    assertThat(column("SELECT count(*) FROM calc_t")).containsExactly("0");
+  }
 }

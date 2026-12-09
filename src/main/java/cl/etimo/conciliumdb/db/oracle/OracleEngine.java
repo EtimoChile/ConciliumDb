@@ -451,7 +451,7 @@ public final class OracleEngine implements DatabaseEngine {
           default -> open;
         };
     int end = sql.indexOf(close + "'", q + 3);
-    return end < 0 ? sql.length() : end + 2;
+    return end < 0 ? UNTERMINATED : end + 2;
   }
 
   private static boolean isNamePart(char c) {

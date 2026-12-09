@@ -35,16 +35,14 @@ public record TablePlan(
     List<String> untouched) {
 
   /**
-   * A column pair.
+   * A column pair, whose target an insert writes; computed target columns are left out.
    *
-   * @param inserted whether an insert gives it a value (not a computed target column)
-   * @param updated whether an update sets it (not a key, computed or {@code GENERATED ALWAYS}
-   *     identity column)
+   * @param updated whether an update sets it (not a key or {@code GENERATED ALWAYS} identity
+   *     column)
    */
   public record Column(
       TableDescription.Column source,
       TableDescription.Column target,
-      boolean inserted,
       boolean updated,
       boolean key) {}
 
@@ -107,21 +105,25 @@ public record TablePlan(
           "two source columns land on the target column '" + targetName + "'");
       boolean isKey = keyNames.contains(from.name());
       // a computed target column is never written, so there is nothing to compare either
-      if (to.generated() && !isKey) {
+      require(
+          !isKey || !to.generated(),
+          name,
+          "key column '"
+              + to.name()
+              + "' is computed by the target, which cannot be given the source's value; declare"
+              + " another 'key'");
+      if (to.generated()) {
         continue;
       }
       checkPair(name, from, to);
-      boolean inserted = !to.generated();
       require(
-          !inserted
-              || to.identity() != TableDescription.Identity.ALWAYS
-              || targetEngine.writesAlwaysIdentity(),
+          to.identity() != TableDescription.Identity.ALWAYS || targetEngine.writesAlwaysIdentity(),
           name,
           "target column '"
               + to.name()
               + "' is a GENERATED ALWAYS identity, which cannot be written; exclude it");
-      boolean updated = !isKey && inserted && to.identity() != TableDescription.Identity.ALWAYS;
-      columns.add(new Column(from, to, inserted, updated, isKey));
+      boolean updated = !isKey && to.identity() != TableDescription.Identity.ALWAYS;
+      columns.add(new Column(from, to, updated, isKey));
     }
 
     List<Integer> key = new ArrayList<>();

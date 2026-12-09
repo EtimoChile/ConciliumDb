@@ -268,4 +268,23 @@ class OracleApplyTest {
         .containsExactly("1");
     assertThat(column("SELECT count(*) FROM HK_LOG WHERE T = 'o''brien :x'")).containsExactly("2");
   }
+
+  @Test
+  void hooksMayUseAlternativeQuoting() throws SQLException {
+    // Spec: README.md > SQL hooks
+    // Given
+    execute(
+        "CREATE TABLE QQ_S (ID NUMBER PRIMARY KEY)",
+        "CREATE TABLE QQ_T (ID NUMBER PRIMARY KEY)",
+        "CREATE TABLE QQ_LOG (V VARCHAR2(40))");
+    ApplyFixture job =
+        job().tables(pair("QQ", "")).preHook("INSERT INTO QQ_LOG VALUES (q'[It's; here]');\n");
+
+    // When
+    ApplyFixture.Run sync = job.sync();
+
+    // Then
+    assertThat(sync.exitCode()).as(sync.err()).isZero();
+    assertThat(column("SELECT V FROM QQ_LOG")).containsExactly("It's; here");
+  }
 }

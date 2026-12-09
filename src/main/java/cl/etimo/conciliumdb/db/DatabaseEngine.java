@@ -274,10 +274,22 @@ public interface DatabaseEngine {
     return SqlLiterals.standard(value, jdbcType);
   }
 
+  /** What {@link #quotedSectionEnd} returns for a section that is never closed. */
+  int UNTERMINATED = Integer.MAX_VALUE;
+
+  /**
+   * Whether the quoted section starting at {@code start} is one that holds procedure bodies, which
+   * hooks do not take. Defaults to false.
+   */
+  default boolean procedureBody(String sql, int start) {
+    return false;
+  }
+
   /**
    * The index after an engine-specific quoted section starting at {@code start} of a hook
-   * statement, or {@code -1} when none starts there; variable references inside it are left as
-   * written. Standard {@code '...'} and {@code "..."} are handled by the caller.
+   * statement, {@link #UNTERMINATED}, or {@code -1} when none starts there; variable references
+   * inside it are left as written. Standard {@code '...'} and {@code "..."} are handled by the
+   * caller.
    */
   default int quotedSectionEnd(String sql, int start) {
     return -1;

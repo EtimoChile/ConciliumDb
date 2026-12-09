@@ -23,8 +23,8 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Optional;
 import java.util.Set;
-import java.util.regex.Matcher;
-import java.util.regex.Pattern;
+import org.postgresql.util.PSQLException;
+import org.postgresql.util.ServerErrorMessage;
 
 /** PostgreSQL profile of the engine contract. */
 public final class PostgresqlEngine implements DatabaseEngine {
@@ -293,18 +293,23 @@ public final class PostgresqlEngine implements DatabaseEngine {
         : "";
   }
 
-  private static final Pattern CONSTRAINT = Pattern.compile("constraint \"([^\"]+)\"");
-  private static final Pattern NULL_COLUMN = Pattern.compile("null value in column \"([^\"]+)\"");
-
+  /**
+   * Read from the fields the server sends with an integrity violation, never from the message text,
+   * which may quote a value that reads like a name.
+   */
   @Override
   public Optional<String> errorSubject(SQLException e) {
-    String message = e.getMessage() == null ? "" : e.getMessage();
-    Matcher column = NULL_COLUMN.matcher(message);
-    if (column.find()) {
-      return Optional.of("column " + column.group(1));
+    if (e.getSQLState() == null
+        || !e.getSQLState().startsWith("23")
+        || !(e instanceof PSQLException error)
+        || error.getServerErrorMessage() == null) {
+      return Optional.empty();
     }
-    Matcher constraint = CONSTRAINT.matcher(message);
-    return constraint.find() ? Optional.of("constraint " + constraint.group(1)) : Optional.empty();
+    ServerErrorMessage fields = error.getServerErrorMessage();
+    if (fields.getColumn() != null) {
+      return Optional.of("column " + fields.getColumn());
+    }
+    return Optional.ofNullable(fields.getConstraint()).map(name -> "constraint " + name);
   }
 
   /** Syntax errors and access rule violations (SQLState class 42). */
@@ -353,6 +358,11 @@ public final class PostgresqlEngine implements DatabaseEngine {
    * identifier reference) and a block comment, which nests.
    */
   @Override
+  public boolean procedureBody(String sql, int start) {
+    return sql.charAt(start) == '$';
+  }
+
+  @Override
   public int quotedSectionEnd(String sql, int start) {
     boolean afterName = start > 0 && isNamePart(sql.charAt(start - 1));
     char c = sql.charAt(start);
@@ -387,7 +397,7 @@ public final class PostgresqlEngine implements DatabaseEngine {
         i++;
       }
     }
-    return sql.length();
+    return UNTERMINATED;
   }
 
   private static int dollarQuotedEnd(String sql, int start) {
@@ -404,7 +414,7 @@ public final class PostgresqlEngine implements DatabaseEngine {
     }
     String delimiter = sql.substring(start, i + 1);
     int end = sql.indexOf(delimiter, i + 1);
-    return end < 0 ? sql.length() : end + delimiter.length();
+    return end < 0 ? UNTERMINATED : end + delimiter.length();
   }
 
   private static int escapeStringEnd(String sql, int from) {
@@ -421,7 +431,7 @@ public final class PostgresqlEngine implements DatabaseEngine {
         i++;
       }
     }
-    return sql.length();
+    return UNTERMINATED;
   }
 
   private static boolean isNamePart(char c) {

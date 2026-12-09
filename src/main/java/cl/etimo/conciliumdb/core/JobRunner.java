@@ -106,12 +106,12 @@ public final class JobRunner {
   private Result step(JobConfig.Step step, String label, boolean apply) {
     long start = System.nanoTime();
     TablesConfig tables = TablesConfig.load(step.tables());
-    List<SqlScript.Statement> pre = apply ? Hooks.read(step.preSql()) : List.of();
-    List<SqlScript.Statement> post = apply ? Hooks.read(step.postSql()) : List.of();
     EnvironmentConfig.DatabaseSettings from = source.environment().database(step.source());
     EnvironmentConfig.DatabaseSettings to = target.environment().database(step.target());
     DatabaseEngine sourceEngine = engines.apply(from.engine());
     DatabaseEngine targetEngine = engines.apply(to.engine());
+    List<SqlScript.Statement> pre = apply ? Hooks.read(step.preSql(), targetEngine) : List.of();
+    List<SqlScript.Statement> post = apply ? Hooks.read(step.postSql(), targetEngine) : List.of();
     try (Connection sourceReader = source.connections().resolve(step.source());
         Connection targetReader = target.connections().resolve(step.target());
         Connection writer = apply ? target.connections().resolve(step.target()) : null) {
@@ -383,10 +383,7 @@ public final class JobRunner {
       TablePlan.Column column = plan.columns().get(i);
       try {
         values.add(
-            column.inserted()
-                ? Values.toTarget(
-                    row.values().get(i), column.source().type(), column.target().type())
-                : null);
+            Values.toTarget(row.values().get(i), column.source().type(), column.target().type()));
       } catch (ValueException e) {
         throw e.at(plan.name(), column.source().name(), row.number(), "source");
       }

@@ -21,12 +21,12 @@ final class Hooks {
   private Hooks() {}
 
   /** The statements of a hook file; a hook that does not exist is simply not run. */
-  static List<SqlScript.Statement> read(Path file) {
+  static List<SqlScript.Statement> read(Path file, DatabaseEngine engine) {
     if (!Files.exists(file)) {
       return List.of();
     }
     try {
-      return SqlScript.statements(Files.readString(file, StandardCharsets.UTF_8));
+      return SqlScript.statements(Files.readString(file, StandardCharsets.UTF_8), engine);
     } catch (IOException e) {
       throw new ConciliumDbException("Unable to read the hook " + file + " as UTF-8.");
     } catch (ConciliumDbException e) {
