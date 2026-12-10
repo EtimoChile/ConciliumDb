@@ -219,6 +219,49 @@ class PostgresqlApplyTest {
         .doesNotContain("private-row-value");
   }
 
+  @ParameterizedTest
+  @CsvSource({"regproc, privatevalue", "regclass, privatevalue", "regtype, int4 privatevalue"})
+  void aValueQuotedByAnErrorOfTheStatementClassIsNotPrinted(String type, String value)
+      throws SQLException {
+    // Spec: README.md > Errors, repeatability and observability
+    // Given: casting a stored text to a catalog type fails with an SQLState of class 42
+    String name = "cat_" + type;
+    execute(
+        "CREATE TABLE " + name + "_s (id integer PRIMARY KEY)",
+        "CREATE TABLE " + name + "_t (id integer PRIMARY KEY)",
+        "CREATE TABLE " + name + "_v (v text)",
+        "INSERT INTO " + name + "_v VALUES ('" + value + "')");
+    ApplyFixture job =
+        job().tables(pair(name, "")).preHook("SELECT CAST(v AS " + type + ") FROM " + name + "_v;");
+
+    // When
+    ApplyFixture.Run sync = job.sync();
+
+    // Then
+    assertThat(sync.exitCode()).isEqualTo(1);
+    assertThat(sync.err())
+        .contains("pre hook statement 1 failed", "SQLState 42")
+        .doesNotContain("private");
+  }
+
+  @Test
+  void aFilterMayUseTheQuestionMarkOperators() throws SQLException {
+    // Spec: README.md > Tables file (where is sent as written)
+    // Given
+    execute(
+        "CREATE TABLE op_s (id integer PRIMARY KEY, p jsonb)",
+        "CREATE TABLE op_t (id integer PRIMARY KEY, p jsonb)",
+        "INSERT INTO op_s VALUES (1, '{\"on\": 1}'), (2, '{\"off\": 1}')");
+    ApplyFixture job = job().tables(pair("op", "    where: p ? 'on'\n"));
+
+    // When
+    ApplyFixture.Run sync = job.sync();
+
+    // Then
+    assertThat(sync.exitCode()).as(sync.err()).isZero();
+    assertThat(column("SELECT id FROM op_t")).containsExactly("1");
+  }
+
   @Test
   void hooksMayUseEscapeStringsNestedCommentsAndDollarQuotes() throws SQLException {
     // Spec: README.md > SQL hooks
