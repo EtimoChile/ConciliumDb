@@ -106,23 +106,27 @@ platform) implements the same interface. It must:
 
 - `development` is the integration branch; work branches start from it and
   pull requests target it.
-- `main` holds releases only and is protected: changes arrive through a pull
-  request from a `release/X.Y.Z` branch, merged with a merge commit.
+- `main` holds releases only and is protected. Every change follows the same
+  path, release commits included: work branch, then `development`, then `main`.
 - Releases are tagged `vX.Y.Z` on `main`; the tag triggers the release workflow
   (`.github/workflows/release.yml`).
 
 On the `development` branch the version is `X.Y.Z-SNAPSHOT` (a build in
-progress); a release has no suffix. The release procedure is InitiumDb's:
+progress); a release has no suffix. To release:
 
-1. Rename the `Unreleased` heading of `CHANGELOG.md` to the version being
-   released and the release date, and commit it on `development`.
-2. On a branch `release/X.Y.Z` cut from `development`, set the version and
-   commit it: `mvn versions:set -DnewVersion=X.Y.Z -DgenerateBackupPoms=false`,
-   then `git commit -am "Release X.Y.Z"`. Push the branch and merge it into
-   `main` with a pull request, using a merge commit (not squash).
-3. After the merge, tag the merge commit on `main` and push the tag:
+1. On a branch `release/X.Y.Z` cut from `development`, rename the `Unreleased`
+   heading of `CHANGELOG.md` to the version being released and the release date,
+   set the version
+   (`mvn versions:set -DnewVersion=X.Y.Z -DgenerateBackupPoms=false`) and commit
+   (`git commit -am "Release X.Y.Z"`). Merge it into `development` with a pull
+   request.
+2. Open a pull request from `development` into `main` and merge it with a merge
+   commit (not squash). Merge nothing else into `development` in between: it
+   would become part of the release.
+3. Tag the merge commit on `main` and push the tag:
    `git tag vX.Y.Z && git push origin vX.Y.Z`.
 4. The release workflow checks that the tag equals the pom version, runs
    `mvn clean verify` and publishes the GitHub release with the archives and
    `SHA256SUMS`.
-5. Back on `development`, merge `main` and move to the next snapshot.
+5. On a branch cut from `development`, merge `main`, move to the next snapshot
+   and merge it into `development` with a pull request.
