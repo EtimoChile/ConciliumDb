@@ -39,12 +39,14 @@ public record TablePlan(
    *
    * @param updated whether an update sets it (not a key or {@code GENERATED ALWAYS} identity
    *     column)
+   * @param conversion the declared conversion, or {@code null}
    */
   public record Column(
       TableDescription.Column source,
       TableDescription.Column target,
       boolean updated,
-      boolean key) {}
+      boolean key,
+      ColumnConversion conversion) {}
 
   /** The target table name of {@code table} (README.md > "Names across engines"). */
   public static String targetName(TablesConfig config, TablesConfig.Table table) {
@@ -84,6 +86,21 @@ public record TablePlan(
       require(!table.exclude().contains(column), name, "key column '" + column + "' is excluded");
     }
 
+    for (String column : table.conversions().keySet()) {
+      require(source.column(column).isPresent(), name, "'conversions' names " + absent(column));
+      require(
+          !table.exclude().contains(column),
+          name,
+          "column '" + column + "' is both converted and excluded");
+      require(
+          !keyNames.contains(column),
+          name,
+          "'conversions' names the key column '"
+              + column
+              + "', and key columns are never"
+              + " converted");
+    }
+
     List<Column> columns = new ArrayList<>();
     Set<String> mapped = new HashSet<>();
     for (TableDescription.Column from : source.columns()) {
@@ -112,10 +129,17 @@ public record TablePlan(
               + to.name()
               + "' is computed by the target, which cannot be given the source's value; declare"
               + " another 'key'");
+      ColumnConversion conversion = table.conversions().get(from.name());
       if (to.generated()) {
+        require(
+            conversion == null,
+            name,
+            "'conversions' names '"
+                + from.name()
+                + "', whose target column is computed and never written");
         continue;
       }
-      checkPair(name, from, to);
+      checkPair(name, from, to, conversion);
       require(
           to.identity() != TableDescription.Identity.ALWAYS || targetEngine.writesAlwaysIdentity(),
           name,
@@ -123,7 +147,7 @@ public record TablePlan(
               + to.name()
               + "' is a GENERATED ALWAYS identity, which cannot be written; exclude it");
       boolean updated = !isKey && to.identity() != TableDescription.Identity.ALWAYS;
-      columns.add(new Column(from, to, updated, isKey));
+      columns.add(new Column(from, to, updated, isKey, conversion));
     }
 
     List<Integer> key = new ArrayList<>();
@@ -170,7 +194,10 @@ public record TablePlan(
   }
 
   private static void checkPair(
-      String table, TableDescription.Column source, TableDescription.Column target) {
+      String table,
+      TableDescription.Column source,
+      TableDescription.Column target,
+      ColumnConversion conversion) {
     require(
         source.unsupported() == null,
         table,
@@ -179,7 +206,9 @@ public record TablePlan(
         target.unsupported() == null,
         table,
         "target column '" + target.name() + "': " + target.unsupported() + "; exclude it");
-    TypeConversions.unsupported(source.type(), target.type())
+    (conversion == null
+            ? TypeConversions.unsupported(source.type(), target.type())
+            : conversion.unsupported(source.type(), target.type()))
         .ifPresent(
             reason -> {
               throw failed(

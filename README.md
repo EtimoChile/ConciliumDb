@@ -58,7 +58,7 @@ while s or t:
 5. **No automatic recovery.** No persisted execution state or resume-from-checkpoint logic. A synchronization is idempotent: re-running it finishes what a failed run left.
 6. **Database-enforced integrity.** Existing foreign keys and constraints remain authoritative. If a change violates a constraint, the target database reports an error and the command fails.
 7. **Minimal privilege.** `cdb-diff` needs `SELECT` on both sides; `cdb-sync` needs `SELECT` on the source and `SELECT`, `INSERT`, `UPDATE` (and `DELETE` for tables with `delete: true`) on the target, plus what its SQL hooks require.
-8. **Conversion, not transformation.** A value may change type when the conversion keeps it whole (see [Type conversions](#type-conversions)); its meaning never changes. Recoding values (`'Y'`/`'N'` into `true`/`false`), masking, splitting or joining columns belong in SQL hooks or in a view the source reads.
+8. **Conversion, not transformation.** A value may change type when the conversion keeps it whole (see [Type conversions](#type-conversions)); its meaning never changes. The only recodings are those [declared per column](#declared-conversions), such as `'Y'`/`'N'` into `true`/`false`; other recodings, masking, splitting or joining columns belong in SQL hooks or in a view the source reads.
 9. **Not a replication tool.** No change data capture, no continuous synchronization, no conflict resolution between two writers: the source wins, once, when the command runs.
 
 ## Installation
@@ -141,7 +141,8 @@ The output has the same shape as `cdb-diff`, in the past tense (`3 inserted, 5 u
 Before the pre hook of a transfer runs, every table of the transfer is checked on both sides, and the first problem fails the transfer naming the table and the reason:
 
 - the table exists on both sides (after [name mapping](#names-across-engines));
-- every source column has a target column, and every pair of columns has the same type family or an [automatic conversion](#type-conversions);
+- every source column has a target column, and every pair of columns has the same type family, an [automatic conversion](#type-conversions) or a [declared](#declared-conversions) one;
+- every declared conversion names a synchronized, non-key source column whose pair of types it applies to;
 - the key (the declared `key`, or the source's primary key) exists on both sides, has supported key types (see [Key order](#key-order)), has the same type family on both sides and is not nullable on the target unless declared;
 - a table without a primary key on the source declares a `key`;
 - no key column is computed by the target, since it could not be given the source's value;
@@ -232,6 +233,7 @@ Per table:
 | `columns` | none | map of source column to target column, for names that `nameCase` does not produce |
 | `exclude` | none | source columns not synchronized (neither compared nor written) |
 | `limits` | none | most inserts, updates and deletes `cdb-sync` may apply to the table: see [Limits](#limits) |
+| `conversions` | none | map of source column to a [declared conversion](#declared-conversions) |
 
 An unknown field fails the file, so that a misspelled option is never silently ignored.
 
@@ -263,7 +265,7 @@ A protected environment can declare default limits, see [Protected environments]
 
 ### Names across engines
 
-Fields that name objects (`schema`, `name`, `targetName`, keys of `columns`, `key`, `exclude`) are written **exactly as in the data dictionary**, with the same case, and are double-quoted in the generated SQL (InitiumDb DEC-005). `where`, `targetWhere`, `hint`, `targetHint` and hooks are SQL sent unchanged, so the engine's own case and quoting rules apply.
+Fields that name objects (`schema`, `name`, `targetName`, keys of `columns` and `conversions`, `key`, `exclude`) are written **exactly as in the data dictionary**, with the same case, and are double-quoted in the generated SQL (InitiumDb DEC-005). `where`, `targetWhere`, `hint`, `targetHint` and hooks are SQL sent unchanged, so the engine's own case and quoting rules apply.
 
 Because Oracle stores unquoted names in upper case and PostgreSQL in lower case, `target.nameCase` maps source names to target names when no explicit name is given: `exact` (default), `lower` or `upper`. It applies to the target table name and to every target column name; `targetName` and `columns` override it. A mapping that makes two source columns land on the same target column fails validation.
 
@@ -334,13 +336,36 @@ Columns of the same family are compared and written directly, under the rules ab
 | Date | Timestamp | at midnight |
 | Timestamp | Date | only if the time of day is zero; Oracle `DATE` holds a time of day, so it is a timestamp to PostgreSQL `timestamp` and a date only to PostgreSQL `date` under this rule |
 
-A text written into a text column is the source value in the target's standard form above, so a new or changed row gets `'1'` for the number `1`; a target text that already holds the value in another notation (`'01'`) is not a difference (see [Comparing values](#comparing-values)). Conversions never depend on the locale, the time zone or the session settings of either database or of the JVM.
+A text written into a text column is the source value in the target's standard form above, so a new or changed row gets `'1'` for the number `1`; a target text that already holds the value in another notation (`'01'`) is not a difference (see [Comparing values](#comparing-values)). Conversions never depend on the locale, the time zone or the session settings of either database or of the JVM (a time zone is used only when [declared](#declared-conversions)).
 
-Not converted automatically, because they need information the columns do not carry, and failing validation: a timestamp with time zone and one without (which zone?), text that encodes a boolean (`'Y'`/`'N'`, `'S'`/`'N'`, `'T'`/`'F'`), binary and text (which encoding?), and LOBs and their non-LOB counterparts of another family. Declaring them per column is planned (see [Planned and deferred](#planned-and-deferred)).
+Not converted automatically, because they need information the columns do not carry, and failing validation: a timestamp with time zone and one without (which zone?), text that encodes a boolean (`'Y'`/`'N'`, `'S'`/`'N'`, `'T'`/`'F'`), binary and text (which encoding?), and LOBs and their non-LOB counterparts of another family. All but the LOBs can be [declared per column](#declared-conversions).
 
 Engine-specific types (PostgreSQL `json`, `jsonb`, arrays, enums, `interval`, `inet`; Oracle `INTERVAL`, object types, `XMLTYPE`) are synchronized only between two databases of the same engine, in the engine's own text form, as InitiumDb does (InitiumDb DEC-018).
 
 Identity columns keep the source's values: `GENERATED BY DEFAULT` on both engines, and on PostgreSQL also `GENERATED ALWAYS`, inserted with `OVERRIDING SYSTEM VALUE` and left out of updates (a matched row whose value differs there fails the table, since no update can change it). An Oracle `GENERATED ALWAYS` identity cannot be written: such a target column fails validation unless it is excluded. Writing keys does not advance a target identity or sequence; resynchronize it in the post hook (see [Hook variables](#sql-hooks)).
+
+#### Declared conversions
+
+`conversions`, in a table of the tables file, gives the information a pair of columns does not carry. It is keyed by source column, and each column declares exactly one of:
+
+```yaml
+tables:
+  - name: CUSTOMER
+    conversions:
+      CREATED_AT: {timeZone: America/Santiago}
+      ACTIVE: {boolean: {true: 'Y', false: 'N'}}
+      PHOTO_HASH: {encoding: hex}
+```
+
+| Declaration | Between | Conversion |
+| --- | --- | --- |
+| `timeZone` | a timestamp without time zone (or a date) and one with | the side without time zone holds local times of that zone: a region (`America/Santiago`) or a fixed offset (`'+00:00'`, `UTC`). A local time that the zone's clocks skip fails, and so does one that they repeat, in both directions, since it would not say which instant it was; infinite timestamps fail |
+| `boolean` | a boolean and text | `true` and `false` are each written and read as the given text, compared exactly (case included; the blanks that pad a `CHAR` aside). Any other text fails, in the source; in a target text it is a difference. The texts must differ, be non-empty and not end in a blank; quote those that YAML would read as something else (`yes`, `1`) |
+| `encoding` | binary and text | `hex` (two digits per byte; written in upper case, read in either), `base64` (RFC 4648 with padding, no line breaks) or `utf-8` (the binary side holds the UTF-8 bytes of the text). A text that is not in the encoding, or bytes that are not valid UTF-8, fail; so do bytes ending in a blank (`0x20`) into a `CHAR`, whose padding would hide it |
+
+Each works in both directions, whichever side is the source, and `NULL` stays `NULL`. As with the automatic conversions, the result must fit the target ([Comparing values](#comparing-values)), failures name the table, the column and the row position, never the value, and a target text that already holds the value is not updated (`ab` holds the byte that would be written as `AB`). The zone rules are those of the Java runtime that runs ConciliumDb.
+
+A declaration is rejected when the pair of types is not the one it converts, when a column is a LOB, a key, excluded, computed by the target or absent from the source.
 
 ## Applying changes
 
@@ -470,7 +495,7 @@ Each engine is a profile behind the engine contract: key order (`ORDER BY` expre
 ## What ConciliumDb does not do
 
 - **No schema management.** It does not create, alter or compare tables, indexes, constraints or other objects.
-- **No value transformation, masking or anonymization.** Values are copied with the same meaning; only [exact type conversions](#type-conversions) are applied.
+- **No value transformation, masking or anonymization.** Values are copied with the same meaning; only [exact type conversions](#type-conversions), automatic or [declared](#declared-conversions), are applied.
 - **No locking.** Concurrent writers to the target tables are not coordinated.
 - **No continuous replication, change capture or two-way synchronization.**
 - **No automatic dependency discovery.** The job author orders the tables; constraints enforce integrity.
@@ -478,10 +503,6 @@ Each engine is a profile behind the engine contract: key order (`ORDER BY` expre
 - **No distributed transactions.** Changes may be partially committed on failure.
 
 ## Planned and deferred
-
-Decided, and not available yet:
-
-- **Per-column declared conversions.** A time zone between timestamps with and without one and a value map between a boolean and text (`'Y'`/`'N'`) first; an encoding between binary and text later. A value outside the map fails the table (DEC-027).
 
 Decided against for now, to be revisited with a real case:
 

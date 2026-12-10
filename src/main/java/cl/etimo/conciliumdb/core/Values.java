@@ -25,12 +25,24 @@ public final class Values {
    *     a number, into a number) or the target would alter it
    */
   public static Object toTarget(Object value, ColumnType source, ColumnType target) {
+    return toTarget(value, source, target, null);
+  }
+
+  /**
+   * Like {@link #toTarget(Object, ColumnType, ColumnType)}, converting by the column's declared
+   * conversion when {@code declared} is not {@code null} (DEC-027).
+   */
+  public static Object toTarget(
+      Object value, ColumnType source, ColumnType target, ColumnConversion declared) {
     if (value == null) {
       return null;
     }
     // a LOB goes on as it is only into a LOB; any other column holds the whole value
     if (value instanceof Lob lob && !target.lob()) {
       value = Lobs.materialize(lob);
+    }
+    if (declared != null) {
+      return stored(declared.convert(value, source, target), target);
     }
     if (source.family() == target.family()) {
       return stored(value, target);
@@ -51,17 +63,35 @@ public final class Values {
    */
   public static boolean matches(
       Object sourceValue, ColumnType source, Object targetValue, ColumnType target) {
-    Object expected = toTarget(sourceValue, source, target);
+    return matches(sourceValue, source, targetValue, target, null);
+  }
+
+  /**
+   * Like {@link #matches(Object, ColumnType, Object, ColumnType)} for a column with the declared
+   * conversion {@code declared}, or none when {@code null}. A target text holds a source binary
+   * value when it decodes to it (hexadecimal in either case).
+   */
+  public static boolean matches(
+      Object sourceValue,
+      ColumnType source,
+      Object targetValue,
+      ColumnType target,
+      ColumnConversion declared) {
+    Object expected = toTarget(sourceValue, source, target, declared);
     Object actual = stored(targetValue, target);
     if (expected == null
         || actual == null
         || source.family() == target.family()
-        || target.family() != TypeFamily.TEXT) {
+        || target.family() != TypeFamily.TEXT
+        || declared instanceof ColumnConversion.BooleanText) {
       return equal(expected, actual);
     }
     Object read;
     try {
-      read = TypeConversions.fromText((String) actual, source);
+      read =
+          declared instanceof ColumnConversion.Encoding encoding
+              ? encoding.bytes((String) actual)
+              : TypeConversions.fromText((String) actual, source);
     } catch (ValueException e) {
       return false;
     }

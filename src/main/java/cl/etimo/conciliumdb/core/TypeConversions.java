@@ -75,15 +75,18 @@ public final class TypeConversions {
     }
     if (pair(from, to, TypeFamily.DATE_TIME, TypeFamily.DATE_TIME_ZONE)) {
       return Optional.of(
-          "a timestamp with time zone and one without are not converted (which time zone?)");
+          "a timestamp with time zone and one without are not converted (which time zone? declare"
+              + " 'timeZone' in 'conversions')");
     }
     if (pair(from, to, TypeFamily.TEXT, TypeFamily.BOOLEAN)) {
       return Optional.of(
           "text is not converted to or from a boolean ('Y'/'N' and the like need a declared"
-              + " mapping)");
+              + " mapping: 'boolean' in 'conversions')");
     }
     if (pair(from, to, TypeFamily.TEXT, TypeFamily.BINARY)) {
-      return Optional.of("binary is not converted to or from text (which encoding?)");
+      return Optional.of(
+          "binary is not converted to or from text (which encoding? declare 'encoding' in"
+              + " 'conversions')");
     }
     return Optional.of("there is no automatic conversion between these type families");
   }
