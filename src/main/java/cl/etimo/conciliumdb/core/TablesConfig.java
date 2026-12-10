@@ -40,8 +40,8 @@ public record TablesConfig(
   }
 
   /**
-   * One table; optional fields that were not given are {@code null} ({@code columns} and {@code
-   * exclude} empty).
+   * One table; optional fields that were not given are {@code null} ({@code columns}, {@code
+   * exclude} and {@code conversions} empty). {@code conversions} is keyed by source column.
    */
   public record Table(
       String name,
@@ -54,7 +54,8 @@ public record TablesConfig(
       boolean delete,
       Map<String, String> columns,
       List<String> exclude,
-      Limits limits) {}
+      Limits limits,
+      Map<String, ColumnConversion> conversions) {}
 
   private static final Set<String> ROOT_FIELDS = Set.of("source", "target", "tables");
   private static final Set<String> TABLE_FIELDS =
@@ -69,7 +70,8 @@ public record TablesConfig(
           "delete",
           "columns",
           "exclude",
-          "limits");
+          "limits",
+          "conversions");
 
   /** Loads and checks a tables file; fails naming the file and the problem. */
   public static TablesConfig load(Path file) {
@@ -117,6 +119,17 @@ public record TablesConfig(
         columns.put(column.getKey(), YamlFiles.requiredText(object, column.getKey(), file));
       }
     }
+    Map<String, ColumnConversion> conversions = new LinkedHashMap<>();
+    JsonNode declared = node.get("conversions");
+    if (declared != null && !declared.isNull()) {
+      if (!(declared instanceof ObjectNode object)) {
+        throw new ConciliumDbException("'conversions' in " + file + " must be a mapping.");
+      }
+      for (Map.Entry<String, JsonNode> column : object.properties()) {
+        conversions.put(
+            column.getKey(), ColumnConversion.parse(column.getKey(), column.getValue(), file));
+      }
+    }
     return new Table(
         name,
         YamlFiles.optionalText(node, "targetName", file),
@@ -128,7 +141,8 @@ public record TablesConfig(
         YamlFiles.optionalBoolean(node, "delete", file),
         columns,
         names(node, "exclude", file),
-        node.has("limits") ? Limits.parse(node.get("limits"), file) : Limits.NONE);
+        node.has("limits") ? Limits.parse(node.get("limits"), file) : Limits.NONE,
+        conversions);
   }
 
   private static List<String> names(ObjectNode node, String field, Path file) {

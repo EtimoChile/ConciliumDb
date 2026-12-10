@@ -537,7 +537,11 @@ public final class JobRunner {
       TablePlan.Column column = plan.columns().get(i);
       try {
         values.add(
-            Values.toTarget(row.values().get(i), column.source().type(), column.target().type()));
+            Values.toTarget(
+                row.values().get(i),
+                column.source().type(),
+                column.target().type(),
+                column.conversion()));
       } catch (ValueException e) {
         throw e.at(plan.name(), column.source().name(), row.number(), "source");
       }
@@ -572,7 +576,8 @@ public final class JobRunner {
           source.values().get(i),
           column.source().type(),
           target.values().get(i),
-          column.target().type());
+          column.target().type(),
+          column.conversion());
     } catch (ValueException e) {
       throw e.at(plan.name(), column.source().name(), source.number(), "source");
     }

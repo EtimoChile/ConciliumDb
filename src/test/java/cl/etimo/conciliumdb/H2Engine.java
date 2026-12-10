@@ -85,6 +85,16 @@ class H2Engine implements DatabaseEngine {
       case "CHARACTER VARYING" -> ColumnType.of("postgresql", name, TypeFamily.TEXT, Types.VARCHAR);
       case "CHARACTER LARGE OBJECT" ->
           ColumnType.of("postgresql", name, TypeFamily.TEXT, Types.CLOB).withLob(true);
+      case "BOOLEAN" -> ColumnType.of("postgresql", name, TypeFamily.BOOLEAN, Types.BOOLEAN);
+      case "TIMESTAMP" ->
+          ColumnType.of("postgresql", name, TypeFamily.DATE_TIME, Types.TIMESTAMP)
+              .withTemporal(6, false);
+      case "TIMESTAMP WITH TIME ZONE" ->
+          ColumnType.of(
+                  "postgresql", name, TypeFamily.DATE_TIME_ZONE, Types.TIMESTAMP_WITH_TIMEZONE)
+              .withTemporal(6, false);
+      case "BINARY VARYING" ->
+          ColumnType.of("postgresql", name, TypeFamily.BINARY, Types.VARBINARY);
       case "BINARY LARGE OBJECT" ->
           ColumnType.of("postgresql", name, TypeFamily.BINARY, Types.BLOB).withLob(true);
       default -> throw new IllegalArgumentException("unsupported test type " + name);
