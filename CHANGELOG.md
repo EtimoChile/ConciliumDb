@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.2.0 - 2026-12-10
 
 - **Breaking.** Environment variables name the environment and the alias: `CDB_<ENV>_<ALIAS>_ENGINE`, `_URL`, `_USER` and `_PASSWORD`, and `CDB_<ENV>_PROTECTED`. They replace `CDB_<ALIAS>_*`, `CDB_SOURCE_*`, `CDB_CREDENTIAL_<NAME>` and `CDB_PROTECTED`; a leftover `CDB_PROTECTED` fails.
 - **Breaking.** The `credential` field of the environment file is gone and now fails: the password of a database is looked up by its alias, in the secrets file of its environment.
