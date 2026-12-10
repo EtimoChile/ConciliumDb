@@ -18,7 +18,7 @@ ConciliumDb may synchronize **any environment, production included**. Environmen
 - **Nothing changes silently.** Where the target would round, truncate or replace a value, or a conversion would lose information, ConciliumDb fails instead of writing it.
 - **Only what differs is written.** Equal rows are left untouched; a second run on a synchronized target writes nothing.
 - **Logical and physical configuration are separate.** A job references logical database aliases; environment configuration maps them to JDBC connections.
-- **Credentials stay outside the job.** Secrets are resolved at runtime, for manual and scheduled runs alike.
+- **Passwords stay outside the job.** They are resolved at runtime, for manual and scheduled runs alike.
 - **Fail simply.** On error, report the failure and return exit code `1`. There is no checkpoint or resume; re-running the command converges.
 
 ## How the merge works
@@ -93,7 +93,7 @@ Every command accepts `--help` (or `-h`) and `--version`; both write to standard
 ### `cdb-diff`
 
 1. Read the job definition and the environment configurations.
-2. Resolve each source and target alias and its credentials.
+2. Resolve the connection of each source and target alias, password included.
 3. Validate every table of the transfer (below) before reading any row.
 4. Merge each table in its declared order and count the differences.
 5. Exit successfully only if every table was compared.
@@ -128,7 +128,7 @@ The file is written only when `--report` is given, and only to that path: `cdb-d
 ### `cdb-sync`
 
 1. Read the job definition and the environment configurations.
-2. Resolve each source and target alias and its credentials.
+2. Resolve the connection of each source and target alias, password included.
 3. Process the job's transfers sequentially. For each transfer: validate every table, run the optional hook `<SOURCE>.<TARGET>.pre.sql` on the target, merge and apply each table in declared order, run deferred deletes, then run the optional hook `<SOURCE>.<TARGET>.post.sql` on the target.
 4. Exit successfully only if every transfer completes and every update and delete changed its row (see [Applying changes](#applying-changes)).
 
@@ -418,10 +418,19 @@ databases:
     username: "SYNC_USER"
 ```
 
-- **Names.** Aliases and credential names are upper case: letters `A-Z`, digits and `_`, starting with a letter. Lookups are exact.
-- **`credential`** is an optional field of a database: the name under which its password is looked up. It defaults to the alias; give it when several aliases share one password.
+- **Names.** Aliases are upper case: letters `A-Z`, digits and `_`, starting with a letter. Environment names are lower case: letters `a-z` and digits, starting with a letter. Lookups are exact.
+- **Passwords** are never written in this file: they come from a variable or from the local secrets file (see [Connections and secrets](#connections-and-secrets)). A `credential` field fails: the password is looked up by the alias.
 - **`protected`** is optional, at the top of the environment file (see below). When present it must be `true` or `false`: `protected:` without a value, or `protected: null`, fails instead of reading as unprotected.
-- **Environment variables.** `CDB_<ALIAS>_ENGINE`, `CDB_<ALIAS>_URL` and `CDB_<ALIAS>_USER` override the file, and the password comes from `CDB_CREDENTIAL_<NAME>`, where `<NAME>` is the credential name, not necessarily the alias. When `--source-environment` names another environment, these variables apply to the target only, and every source alias reads `CDB_SOURCE_<ALIAS>_ENGINE`, `CDB_SOURCE_<ALIAS>_URL`, `CDB_SOURCE_<ALIAS>_USER` and `CDB_SOURCE_CREDENTIAL_<NAME>` instead, so one shell can hold both environments without ambiguity. When source and target are the same environment, every alias uses the `CDB_` variables.
+- **Environment variables.** Every setting of a connection can come from a variable named after the environment, in upper case, and the alias; a variable wins over the file:
+
+  | Setting | Variable | For `CRM` in `qa` |
+  |---|---|---|
+  | `engine` | `CDB_<ENV>_<ALIAS>_ENGINE` | `CDB_QA_CRM_ENGINE` |
+  | `jdbcUrl` | `CDB_<ENV>_<ALIAS>_URL` | `CDB_QA_CRM_URL` |
+  | `username` | `CDB_<ENV>_<ALIAS>_USER` | `CDB_QA_CRM_USER` |
+  | password | `CDB_<ENV>_<ALIAS>_PASSWORD` | `CDB_QA_CRM_PASSWORD` |
+
+  Source and target are named the same way, each by its own environment, so one shell can hold both: with `--source-environment dev --environment qa`, the source `CRM` reads the `CDB_DEV_CRM_*` variables and the target `CRM` the `CDB_QA_CRM_*` ones.
 - **`databases`** may be omitted, for an environment file that only declares `protected: true` and takes every database from variables.
 
 ### Protected environments
@@ -436,9 +445,9 @@ protected: true
 
 - `cdb-sync` refuses to run, before reading any row, when a target alias resolves in a protected environment and `--confirm` does not name that environment exactly (`--confirm prod`). The confirmation names the environment, not a yes/no answer, so a command copied from another environment does not pass.
 - `cdb-diff` never needs it, since it writes nothing; reading a protected environment as a source needs no confirmation either.
-- `CDB_PROTECTED=true` protects the target environment as well, which covers an environment whose databases all come from environment variables and that has no file. The variable can only add protection: `CDB_PROTECTED=false` does not lift `protected: true` from a file, and any value other than `true` or `false`, an empty one included, fails.
+- `CDB_<ENV>_PROTECTED=true` (`CDB_PROD_PROTECTED` for `prod`) protects the environment as well, which covers an environment whose databases all come from environment variables and that has no file. The variable can only add protection: `false` does not lift `protected: true` from a file, and any value other than `true` or `false`, an empty one included, fails. A `CDB_PROTECTED` variable, without an environment name, also fails instead of being ignored.
 - `limits:` next to `protected: true` sets the default [limits](#limits) of every table of the environment, with the same syntax; each kind a table does not declare takes the default, and a table's own value wins, `unlimited` included. `limits` without `protected: true` fails. The defaults are those of the target environment.
-- **Automatic protection by database.** A target database is protected unless it proves otherwise: before writing, `cdb-sync` looks for a table `CDB_UNPROTECTED` in the schema of the user it connects as, with exactly one row whose `ENVIRONMENT` column holds the name given in `--environment`. Without it (or if the user cannot see or read it, if it holds several rows, or if it names another environment), the database is treated as protected: `--confirm <environment>` is required and the default limits below apply, even if the environment file does not say `protected: true`. With the marker, the configuration decides: `protected: true` or `CDB_PROTECTED` still protect, and the marker never removes them. The environment name inside the marker keeps a clone of another environment's database protected. ConciliumDb never creates or changes the marker: a DBA releases a database on purpose, for example:
+- **Automatic protection by database.** A target database is protected unless it proves otherwise: before writing, `cdb-sync` looks for a table `CDB_UNPROTECTED` in the schema of the user it connects as, with exactly one row whose `ENVIRONMENT` column holds the name given in `--environment`. Without it (or if the user cannot see or read it, if it holds several rows, or if it names another environment), the database is treated as protected: `--confirm <environment>` is required and the default limits below apply, even if the environment file does not say `protected: true`. With the marker, the configuration decides: `protected: true` or `CDB_<ENV>_PROTECTED` still protect, and the marker never removes them. The environment name inside the marker keeps a clone of another environment's database protected. ConciliumDb never creates or changes the marker: a DBA releases a database on purpose, for example:
 
   ```sql
   CREATE TABLE CDB_UNPROTECTED (ENVIRONMENT VARCHAR(100) NOT NULL);
@@ -464,12 +473,21 @@ protected: true
   ```
 
   This applies to sessions opened afterwards, and also affects other applications that connect as that user. Declaring `schema` in the tables file fixes the table lookup alone; unqualified names in hooks still follow `search_path`.
-- **A protected environment or database always limits the changes**, even without `limits:` (also one protected only by `CDB_PROTECTED`, or by a missing marker): each kind that neither the table nor the environment declares is limited to 10% for deletes and 50% for inserts and updates. A first load into an empty target, or a table that legitimately changes more, needs `unlimited` for that kind, in the table or in the environment's `limits`. An environment that is not protected has no limit unless a table declares one.
+- **A protected environment or database always limits the changes**, even without `limits:` (also one protected only by `CDB_<ENV>_PROTECTED`, or by a missing marker): each kind that neither the table nor the environment declares is limited to 10% for deletes and 50% for inserts and updates. A first load into an empty target, or a table that legitimately changes more, needs `unlimited` for that kind, in the table or in the environment's `limits`. An environment that is not protected has no limit unless a table declares one.
 - The recommended practice for protected targets is to run `cdb-diff` first and review its counts, then `cdb-sync` with `--confirm`, and to use an account that holds only the privileges of the job (`DELETE` only on tables with `delete: true`).
 
 ## Connections and secrets
 
-Secrets are never stored in the job files and never appear in logs. The built-in credential provider reads each password from `CDB_CREDENTIAL_<NAME>`, falling back to the encrypted local secrets file. Other sources (a corporate vault, a scheduler's secret store) are added as credential providers; see [`DEVELOPMENT.md`](DEVELOPMENT.md#credential-providers).
+Passwords are never stored in the job files and never appear in logs. The built-in password provider reads each one from `CDB_<ENV>_<ALIAS>_PASSWORD` (set but empty means an empty password), falling back to the entry of the alias in the encrypted local secrets file of the environment, `<config-dir>/<environment>.secrets.json`:
+
+```json
+{
+  "CRM": "",
+  "GL_COPY": ""
+}
+```
+
+Other sources (a corporate vault, a scheduler's secret store) are added as password providers; see [`DEVELOPMENT.md`](DEVELOPMENT.md#password-providers).
 
 ### Initialization
 

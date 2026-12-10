@@ -9,11 +9,11 @@ import java.sql.SQLException;
 public final class JdbcConnectionResolver implements ConnectionResolver {
 
   private final EnvironmentConfig environment;
-  private final CredentialProvider credentials;
+  private final PasswordProvider passwords;
 
-  public JdbcConnectionResolver(EnvironmentConfig environment, CredentialProvider credentials) {
+  public JdbcConnectionResolver(EnvironmentConfig environment, PasswordProvider passwords) {
     this.environment = environment;
-    this.credentials = credentials;
+    this.passwords = passwords;
   }
 
   @Override
@@ -27,7 +27,8 @@ public final class JdbcConnectionResolver implements ConnectionResolver {
               + where
               + " must start with 'jdbc:' (for example jdbc:postgresql://host/db).");
     }
-    String password = credentials.password(settings.credential());
+    String password =
+        passwords.password(environment.environment(), databaseAlias, settings.username());
     try {
       return DriverManager.getConnection(settings.jdbcUrl(), settings.username(), password);
     } catch (SQLException e) {

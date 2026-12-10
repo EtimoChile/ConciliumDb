@@ -3,11 +3,10 @@ package cl.etimo.conciliumdb.core;
 import java.util.regex.Pattern;
 
 /**
- * Rule for logical names (database aliases and credential names): upper-case letters, digits and
- * {@code _}, starting with a letter. The rule keeps lookups exact, makes the matching environment
- * variable names ({@code CDB_<ALIAS>_URL}, {@code CDB_CREDENTIAL_<NAME>}) the name itself, and
- * keeps {@code .} out of aliases, so the transfer file names {@code <SOURCE>.<TARGET>.*} are never
- * ambiguous.
+ * Rule for database aliases: upper-case letters, digits and {@code _}, starting with a letter. The
+ * rule keeps lookups exact, lets the alias appear as is in environment variable names ({@code
+ * CDB_<ENV>_<ALIAS>_URL}), and keeps {@code .} out of aliases, so the transfer file names {@code
+ * <SOURCE>.<TARGET>.*} are never ambiguous.
  */
 public final class Names {
 

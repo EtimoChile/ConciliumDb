@@ -4,12 +4,12 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 import cl.etimo.conciliumdb.core.ConciliumDbException;
-import cl.etimo.conciliumdb.core.CredentialProvider;
-import cl.etimo.conciliumdb.core.DefaultCredentialProvider;
+import cl.etimo.conciliumdb.core.DefaultPasswordProvider;
 import cl.etimo.conciliumdb.core.EnvironmentConfig;
 import cl.etimo.conciliumdb.core.EnvironmentConfig.DatabaseSettings;
 import cl.etimo.conciliumdb.core.JdbcConnectionResolver;
 import cl.etimo.conciliumdb.core.MasterKey;
+import cl.etimo.conciliumdb.core.PasswordProvider;
 import cl.etimo.conciliumdb.core.SecretCipher;
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
@@ -24,7 +24,7 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
 /** Contract: README.md > "Connections and secrets". */
-class CredentialTest {
+class PasswordTest {
 
   private static final Map<String, String> NO_ENV = Map.of();
 
@@ -39,9 +39,8 @@ class CredentialTest {
     return file;
   }
 
-  private CredentialProvider provider(String prefix, Map<String, String> env, Path secretsFile) {
-    return new DefaultCredentialProvider(
-        prefix,
+  private PasswordProvider provider(Map<String, String> env, Path secretsFile) {
+    return new DefaultPasswordProvider(
         env,
         secretsFile,
         () -> MasterKey.load(env, home),
@@ -50,41 +49,39 @@ class CredentialTest {
   }
 
   @Test
-  void anExplicitlyEmptyCredentialVariableIsAnEmptyPassword() throws IOException {
-    // Spec: README.md > Connections and secrets (CDB_CREDENTIAL_<NAME> first)
+  void anExplicitlyEmptyPasswordVariableIsAnEmptyPassword() throws IOException {
+    // Spec: README.md > Connections and secrets (CDB_<ENV>_<ALIAS>_PASSWORD first)
     // Given
     Path file = secrets("{\"CRM\": \"stale\"}");
     // When
-    String password =
-        provider(EnvironmentConfig.PREFIX, Map.of("CDB_CREDENTIAL_CRM", ""), file).password("CRM");
+    String password = provider(Map.of("CDB_QA_CRM_PASSWORD", ""), file).password("qa", "CRM", "u");
     // Then
     assertThat(password).isEmpty();
   }
 
   @Test
-  void passwordComesFromTheCredentialVariableFirst() throws IOException {
-    // Spec: README.md > Connections and secrets (CDB_CREDENTIAL_<NAME>)
+  void passwordComesFromTheVariableFirst() throws IOException {
+    // Spec: README.md > Connections and secrets (CDB_<ENV>_<ALIAS>_PASSWORD)
     // Given
     Path file = secrets("{\"CRM\": \"from-file\"}");
     // When
     String password =
-        provider(EnvironmentConfig.PREFIX, Map.of("CDB_CREDENTIAL_CRM", "from-env"), file)
-            .password("CRM");
+        provider(Map.of("CDB_QA_CRM_PASSWORD", "from-env"), file).password("qa", "CRM", "u");
     // Then
     assertThat(password).isEqualTo("from-env");
   }
 
   @Test
-  void sourceOfAnotherEnvironmentReadsOnlyTheSourceCredentialVariable() throws IOException {
-    // Spec: README.md > Environment configuration (CDB_SOURCE_CREDENTIAL_<NAME>)
+  void passwordVariableOfAnotherEnvironmentIsNotUsed() throws IOException {
+    // Spec: README.md > Environment configuration (environment variables)
     // Given
     Path file = secrets("{\"CRM\": \"from-file\"}");
     Map<String, String> env =
-        Map.of("CDB_CREDENTIAL_CRM", "target", "CDB_SOURCE_CREDENTIAL_CRM", "source");
+        Map.of("CDB_DEV_CRM_PASSWORD", "dev", "CDB_CREDENTIAL_CRM", "retired");
     // When
-    String source = provider(EnvironmentConfig.SOURCE_PREFIX, env, file).password("CRM");
+    String password = provider(env, file).password("qa", "CRM", "u");
     // Then
-    assertThat(source).isEqualTo("source");
+    assertThat(password).isEqualTo("from-file");
   }
 
   @Test
@@ -93,7 +90,7 @@ class CredentialTest {
     // Given
     Path file = secrets("{\"CRM\": \"hunter2\", \"GL\": \"other\"}");
     // When
-    String password = provider(EnvironmentConfig.PREFIX, NO_ENV, file).password("CRM");
+    String password = provider(NO_ENV, file).password("qa", "CRM", "u");
     // Then
     assertThat(password).isEqualTo("hunter2");
     assertThat(Files.readString(file))
@@ -101,18 +98,18 @@ class CredentialTest {
         .doesNotContain("other")
         .contains(SecretCipher.PREFIX);
     assertThat(notices).singleElement().asString().contains(file.toString());
-    assertThat(provider(EnvironmentConfig.PREFIX, NO_ENV, file).password("GL")).isEqualTo("other");
+    assertThat(provider(NO_ENV, file).password("qa", "GL", "u")).isEqualTo("other");
   }
 
   @Test
-  void missingCredentialFailsNamingItButNoPassword() throws IOException {
+  void missingPasswordFailsNamingTheAliasButNoPassword() throws IOException {
     // Spec: README.md > Connections and secrets
     // Given
     Path file = secrets("{\"CRM\": \"hunter2\"}");
     // Then
-    assertThatThrownBy(() -> provider(EnvironmentConfig.PREFIX, NO_ENV, file).password("GL"))
+    assertThatThrownBy(() -> provider(NO_ENV, file).password("qa", "GL", "u"))
         .isInstanceOf(ConciliumDbException.class)
-        .hasMessageContaining("Credential 'GL' not found")
+        .hasMessageContaining("No password for 'GL'")
         .hasMessageNotContaining("hunter2");
   }
 
@@ -122,7 +119,7 @@ class CredentialTest {
     // Given
     Path file = secrets("{\"CRM\": \"" + SecretCipher.encrypt("hunter2", new byte[32]) + "\"}");
     // Then
-    assertThatThrownBy(() -> provider(EnvironmentConfig.PREFIX, NO_ENV, file).password("CRM"))
+    assertThatThrownBy(() -> provider(NO_ENV, file).password("qa", "CRM", "u"))
         .hasMessageContaining("No master key");
     assertThat(MasterKey.keyPath(home)).doesNotExist();
   }
@@ -131,12 +128,18 @@ class CredentialTest {
   void resolverConnectsWithTheSettingsAndThePassword() throws SQLException {
     // Spec: README.md > Connections and secrets
     // Given
-    EnvironmentConfig env = h2Environment("jdbc:h2:mem:credential_ok;DB_CLOSE_DELAY=-1");
+    EnvironmentConfig env = h2Environment("jdbc:h2:mem:password_ok;DB_CLOSE_DELAY=-1");
+    List<String> asked = new ArrayList<>();
+    PasswordProvider passwords =
+        (environment, alias, username) -> {
+          asked.add(environment + " " + alias + " " + username);
+          return "pw";
+        };
     // When
-    try (Connection connection =
-        new JdbcConnectionResolver(env, credential -> "pw").resolve("CRM")) {
+    try (Connection connection = new JdbcConnectionResolver(env, passwords).resolve("CRM")) {
       // Then
       assertThat(connection.isValid(1)).isTrue();
+      assertThat(asked).containsExactly("qa CRM secret_user");
     }
   }
 
@@ -144,17 +147,17 @@ class CredentialTest {
   void connectionFailureNamesTheAliasButNeverTheUrlUserOrPassword() throws SQLException {
     // Spec: README.md > Connections and secrets (nothing secret in errors)
     // Given
-    String url = "jdbc:h2:mem:credential_bad;DB_CLOSE_DELAY=-1";
+    String url = "jdbc:h2:mem:password_bad;DB_CLOSE_DELAY=-1";
     try (Connection created =
-        new JdbcConnectionResolver(h2Environment(url), credential -> "right").resolve("CRM")) {
+        new JdbcConnectionResolver(h2Environment(url), (e, a, u) -> "right").resolve("CRM")) {
       assertThat(created).isNotNull();
       JdbcConnectionResolver wrong =
-          new JdbcConnectionResolver(h2Environment(url), credential -> "wrong-password");
+          new JdbcConnectionResolver(h2Environment(url), (e, a, u) -> "wrong-password");
       // Then
       assertThatThrownBy(() -> wrong.resolve("CRM"))
           .isInstanceOf(ConciliumDbException.class)
           .hasMessageContaining("database 'CRM' of environment 'qa'")
-          .hasMessageNotContaining("credential_bad")
+          .hasMessageNotContaining("password_bad")
           .hasMessageNotContaining("secret_user")
           .hasMessageNotContaining("wrong-password");
     }
@@ -166,7 +169,7 @@ class CredentialTest {
     // Given
     EnvironmentConfig env = h2Environment("h2:mem:x");
     // Then
-    assertThatThrownBy(() -> new JdbcConnectionResolver(env, c -> "pw").resolve("CRM"))
+    assertThatThrownBy(() -> new JdbcConnectionResolver(env, (e, a, u) -> "pw").resolve("CRM"))
         .hasMessageContaining("must start with 'jdbc:'");
   }
 
@@ -176,12 +179,12 @@ class CredentialTest {
     // Given
     EnvironmentConfig env = h2Environment("jdbc:h2:mem:x");
     // Then
-    assertThatThrownBy(() -> new JdbcConnectionResolver(env, c -> "pw").resolve("GL"))
+    assertThatThrownBy(() -> new JdbcConnectionResolver(env, (e, a, u) -> "pw").resolve("GL"))
         .hasMessageContaining("Alias 'GL' is not defined in environment 'qa'");
   }
 
   private static EnvironmentConfig h2Environment(String url) {
     return new EnvironmentConfig(
-        "qa", Map.of("CRM", new DatabaseSettings("oracle", url, "secret_user", "CRM")), false);
+        "qa", Map.of("CRM", new DatabaseSettings("oracle", url, "secret_user")), false);
   }
 }

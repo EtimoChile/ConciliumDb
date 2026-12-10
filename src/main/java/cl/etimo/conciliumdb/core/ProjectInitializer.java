@@ -18,7 +18,7 @@ import java.util.Map;
 import java.util.Set;
 
 /**
- * Writes template configuration files; never contains credentials. YAML and JSON files are read and
+ * Writes template configuration files; never contains passwords. YAML and JSON files are read and
  * written with the YAML and JSON libraries, never as text (so comments and layout of an existing
  * YAML file are not preserved). Initialization is cumulative: files that exist are kept and only
  * what they do not yet contain is added. An existing transfer or database entry is never modified.
