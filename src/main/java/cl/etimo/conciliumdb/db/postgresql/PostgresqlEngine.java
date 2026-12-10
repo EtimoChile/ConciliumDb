@@ -318,10 +318,28 @@ public final class PostgresqlEngine implements DatabaseEngine {
     return Optional.ofNullable(fields.getConstraint()).map(name -> "constraint " + name);
   }
 
-  /** Syntax errors and access rule violations (SQLState class 42). */
+  /**
+   * The condition of an error of the statement (SQLState class 42), named from its code alone. The
+   * server's message is never shown, because a stored value cast to a catalog type ({@code
+   * regclass}, {@code regtype}) is quoted by errors of this same class.
+   */
   @Override
-  public boolean errorMessageIsSafe(SQLException e) {
-    return e.getSQLState() != null && e.getSQLState().startsWith("42");
+  public Optional<String> errorCondition(SQLException e) {
+    String state = e.getSQLState();
+    if (state == null || !state.startsWith("42")) {
+      return Optional.empty();
+    }
+    return Optional.of(
+        switch (state) {
+          case "42501" -> "insufficient privilege";
+          case "42601" -> "syntax error";
+          case "42703" -> "undefined column";
+          case "42704" -> "undefined object";
+          case "42804" -> "datatype mismatch";
+          case "42883" -> "undefined function or operator";
+          case "42P01" -> "undefined table";
+          default -> "syntax error or access rule violation";
+        });
   }
 
   /** {@code timestamptz} and {@code timetz} are read with their offset; they have no literal. */

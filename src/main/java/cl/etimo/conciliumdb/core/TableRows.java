@@ -4,9 +4,9 @@ import cl.etimo.conciliumdb.db.DatabaseEngine;
 import cl.etimo.conciliumdb.db.ReadQuery;
 import cl.etimo.conciliumdb.db.TableDescription;
 import java.sql.Connection;
-import java.sql.PreparedStatement;
 import java.sql.ResultSet;
 import java.sql.SQLException;
+import java.sql.Statement;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Iterator;
@@ -21,17 +21,13 @@ final class TableRows implements Iterator<Merge.Row>, AutoCloseable {
   private final TablePlan plan;
   private final DatabaseEngine engine;
   private final boolean source;
-  private final PreparedStatement statement;
+  private final Statement statement;
   private final ResultSet rows;
   private long number;
   private Boolean pending;
 
   private TableRows(
-      TablePlan plan,
-      DatabaseEngine engine,
-      boolean source,
-      PreparedStatement statement,
-      ResultSet rows) {
+      TablePlan plan, DatabaseEngine engine, boolean source, Statement statement, ResultSet rows) {
     this.plan = plan;
     this.engine = engine;
     this.source = source;
@@ -55,11 +51,12 @@ final class TableRows implements Iterator<Merge.Row>, AutoCloseable {
             source ? plan.where() : plan.targetWhere(),
             source ? plan.hint() : plan.targetHint(),
             !source);
-    PreparedStatement statement = null;
+    // a plain statement sends the filter as written: a ? operator is not taken as a placeholder
+    Statement statement = null;
     try {
-      statement = connection.prepareStatement(sql);
+      statement = connection.createStatement();
       statement.setFetchSize(FETCH_SIZE);
-      return new TableRows(plan, engine, source, statement, statement.executeQuery());
+      return new TableRows(plan, engine, source, statement, statement.executeQuery(sql));
     } catch (SQLException e) {
       ConciliumDbException failure = failed(plan, engine, source, e);
       if (statement != null) {

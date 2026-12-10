@@ -31,7 +31,10 @@ final class SqlErrors {
 
   /** The kind and codes only, for statements whose message may hold values (hook variables). */
   static String describeWithoutMessage(DatabaseEngine engine, SQLException e) {
-    return kind(e) + engine.errorSubject(e).map(subject -> " on " + subject).orElse("") + codes(e);
+    return kind(e)
+        + engine.errorSubject(e).map(subject -> " on " + subject).orElse("")
+        + engine.errorCondition(e).map(condition -> ": " + condition).orElse("")
+        + codes(e);
   }
 
   private static String kind(SQLException e) {

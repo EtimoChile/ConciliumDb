@@ -489,7 +489,7 @@ Each engine is a profile behind the engine contract: key order (`ORDER BY` expre
 
 - Commands execute sequentially and stop on failure, except for an update or delete that affects no row, which makes `cdb-sync` fail at its end (see [Applying changes](#applying-changes)).
 - Successful execution returns exit code `0`; any failure returns `1`. `cdb-diff` returns `2` when it completes and finds differences.
-- Logs identify the job, environments, transfer (with its position), table and error cause, without revealing credentials, JDBC URLs or row values. Database drivers quote row values in their messages, so a database error is reported as its kind, the constraint or column it names, and its codes.
+- Logs identify the job, environments, transfer (with its position), table and error cause, without revealing credentials, JDBC URLs or row values. Database drivers quote row values in their messages, so a database error is reported as its kind, the constraint or column it names, and its codes. PostgreSQL's messages are never shown: an error of the statement itself is named by its code (syntax error, undefined column, undefined table, insufficient privilege and so on), and the server log holds the full message.
 - Re-running `cdb-sync` starts from the first transfer and converges: rows already synchronized are compared and left alone.
 
 ## What ConciliumDb does not do
