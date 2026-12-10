@@ -294,6 +294,14 @@ public interface DatabaseEngine {
   }
 
   /**
+   * A fixed description of the error taken from its codes only, for errors whose message is not
+   * shown, or empty. It never holds any text of the driver's message.
+   */
+  default Optional<String> errorCondition(SQLException e) {
+    return Optional.empty();
+  }
+
+  /**
    * Reads column {@code column} of the current row for a hook variable (DEC-009, InitiumDb
    * DEC-020). Dates, times and timestamps without time zone are read free of the JVM's time zone;
    * anything else as the driver's own object.

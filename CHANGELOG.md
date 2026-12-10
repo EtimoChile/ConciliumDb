@@ -11,3 +11,4 @@
 - Columns may declare a conversion in the tables file (`conversions`): a `timeZone` between timestamps with and without one, a `boolean` value map between a boolean and text, or an `encoding` (`hex`, `base64`, `utf-8`) between binary and text.
 - `cdb-sync` reports an update or delete that affects no row when it happens, goes on, and exits `1` at the end.
 - The commands are distributed as a folder with launchers (`.zip` and `.tar.gz`); JDBC drivers are not included.
+- Database errors never show a PostgreSQL message, which may quote a row value; errors of the statement are named by their code.
