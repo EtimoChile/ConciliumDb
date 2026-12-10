@@ -2,7 +2,7 @@ package cl.etimo.conciliumdb.cli;
 
 import cl.etimo.conciliumdb.core.ConciliumDbException;
 import cl.etimo.conciliumdb.core.ConfigLayout;
-import cl.etimo.conciliumdb.core.DefaultCredentialProvider;
+import cl.etimo.conciliumdb.core.DefaultPasswordProvider;
 import cl.etimo.conciliumdb.core.EnvironmentConfig;
 import cl.etimo.conciliumdb.core.JdbcConnectionResolver;
 import cl.etimo.conciliumdb.core.JobConfig;
@@ -58,10 +58,8 @@ final class JobCommand {
     ConfigLayout sourceLayout = ConfigLayout.of(sourceEnvironment, configDir, homeDir);
     JobConfig job = JobConfig.load(Path.of(cli.require("--job")));
 
-    String sourcePrefix = EnvironmentConfig.prefixFor(true, sourceEnvironment, environment);
-    JobRunner.Side target =
-        side(targetLayout, job.targetAliases(), env, EnvironmentConfig.PREFIX, homeDir, out);
-    // before anything is read or any credential is used
+    JobRunner.Side target = side(targetLayout, job.targetAliases(), env, homeDir, out);
+    // before anything is read or any password is used
     if (writes
         && target.environment().protectedEnvironment()
         && !environment.equals(cli.value("--confirm"))) {
@@ -72,8 +70,7 @@ final class JobCommand {
               + environment
               + " to write to it.");
     }
-    JobRunner.Side source =
-        side(sourceLayout, job.sourceAliases(), env, sourcePrefix, homeDir, out);
+    JobRunner.Side source = side(sourceLayout, job.sourceAliases(), env, homeDir, out);
     return new JobRunner(
         job, source, target, engines, out, err, writes ? cli.value("--confirm") : null);
   }
@@ -82,18 +79,15 @@ final class JobCommand {
       ConfigLayout layout,
       Collection<String> aliases,
       Map<String, String> env,
-      String prefix,
       Path homeDir,
       PrintStream out) {
     EnvironmentConfig environment =
-        EnvironmentConfig.load(
-            layout.environmentFile(), layout.environment(), aliases, env, prefix);
+        EnvironmentConfig.load(layout.environmentFile(), layout.environment(), aliases, env);
     return new JobRunner.Side(
         environment,
         new JdbcConnectionResolver(
             environment,
-            new DefaultCredentialProvider(
-                prefix,
+            new DefaultPasswordProvider(
                 env,
                 layout.secretsFile(),
                 () -> MasterKey.load(env, homeDir),

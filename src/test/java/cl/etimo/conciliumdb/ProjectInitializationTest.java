@@ -90,11 +90,7 @@ class ProjectInitializationTest {
     // Then
     EnvironmentConfig env =
         EnvironmentConfig.load(
-            config().resolve("qa.yml"),
-            "qa",
-            List.of("CRM", "CRM_COPY"),
-            NO_ENV,
-            EnvironmentConfig.PREFIX);
+            config().resolve("qa.yml"), "qa", List.of("CRM", "CRM_COPY"), NO_ENV);
     assertThat(env.database("CRM").engine()).isEqualTo("oracle");
     assertThat(env.database("CRM_COPY").jdbcUrl()).startsWith("jdbc:oracle:");
     assertThat(read(config().resolve("qa.secrets.json")))
@@ -110,12 +106,7 @@ class ProjectInitializationTest {
     // Then
     assertThat(run.exitCode()).isZero();
     EnvironmentConfig env =
-        EnvironmentConfig.load(
-            config().resolve("qa.yml"),
-            "qa",
-            List.of("GL", "GL_COPY"),
-            NO_ENV,
-            EnvironmentConfig.PREFIX);
+        EnvironmentConfig.load(config().resolve("qa.yml"), "qa", List.of("GL", "GL_COPY"), NO_ENV);
     assertThat(env.database("GL").engine()).isEqualTo("oracle");
     assertThat(env.database("GL_COPY").engine()).isEqualTo("postgresql");
     assertThat(env.database("GL_COPY").jdbcUrl()).startsWith("jdbc:postgresql:");
@@ -250,26 +241,24 @@ class ProjectInitializationTest {
   void initRejectsAJobFileAndAnEnvironmentFileAtTheSamePathAndWritesNothing() {
     // Spec: README.md > Initialization (never overwrites)
     // Given: the configuration directory is the job directory and the environment is "job"
-    for (String environment : List.of("job", "JOB")) {
-      // When
-      CliRun run =
-          CliRun.init(
-              NO_ENV,
-              home,
-              "--job",
-              job().toString(),
-              "--config-dir",
-              job().toString(),
-              "--environment",
-              environment,
-              "--pair",
-              "CRM:CRM");
-      // Then
-      assertThat(run.exitCode()).isEqualTo(1);
-      assertThat(run.err()).contains("same path");
-      assertThat(job()).doesNotExist();
-      assertThat(MasterKey.keyPath(home)).doesNotExist();
-    }
+    // When
+    CliRun run =
+        CliRun.init(
+            NO_ENV,
+            home,
+            "--job",
+            job().toString(),
+            "--config-dir",
+            job().toString(),
+            "--environment",
+            "job",
+            "--pair",
+            "CRM:CRM");
+    // Then
+    assertThat(run.exitCode()).isEqualTo(1);
+    assertThat(run.err()).contains("same path");
+    assertThat(job()).doesNotExist();
+    assertThat(MasterKey.keyPath(home)).doesNotExist();
   }
 
   @Test

@@ -71,35 +71,36 @@ The Oracle image is large and slow to start; allow several minutes.
 
 ## Code shared with InitiumDb
 
-Secrets, credential providers, configuration names, SQL hooks (directives and
+Secrets, password providers, configuration names, SQL hooks (directives and
 variables) and SQL literals follow InitiumDb's specification and are ported
 from its code base, renaming the prefixes (`idb` → `cdb`, `IDB_` → `CDB_`).
+How passwords and environment variables are named differs (DEC-036).
 The key order (`db/KeyOrder` in InitiumDb, DEC-027 there) is the starting point
 of the merge comparator. Fixes found in either project should be considered for
 the other by hand: the projects do not share a library (DEC-023).
 
-## Credential providers
+## Password providers
 
 `cdb-diff` and `cdb-sync` obtain each database password from a
-`CredentialProvider` (`cl.etimo.conciliumdb.core`), looked up by the
-`credential` name of the environment configuration:
+`PasswordProvider` (`cl.etimo.conciliumdb.core`), asked for one alias of one
+environment:
 
 ```java
-public interface CredentialProvider {
-  String password(String credential);
+public interface PasswordProvider {
+  String password(String environment, String alias, String username);
 }
 ```
 
-The built-in `DefaultCredentialProvider` reads the `CDB_CREDENTIAL_<NAME>`
-environment variable (`CDB_SOURCE_CREDENTIAL_<NAME>` for the source of another
-environment; the prefix is a constructor argument) and falls back to the
-encrypted local secrets file. A
-provider for another source (a corporate vault, the secret store of a CI/CD
-platform) implements the same interface. It must:
+The built-in `DefaultPasswordProvider` reads the `CDB_<ENV>_<ALIAS>_PASSWORD`
+environment variable and falls back to the entry of the alias in the encrypted
+local secrets file of the environment. A provider for another source (a
+corporate vault, the secret store of a scheduler) implements the same
+interface; where its secrets are filed by account or by path rather than by
+alias, mapping the arguments to them is its job. It must:
 
 - never log, print or include the password in an exception message;
-- fail with a `ConciliumDbException` that names the credential and the source,
-  so the command reports it and exits with code `1`;
+- fail with a `ConciliumDbException` that names the environment, the alias and
+  the source, so the command reports it and exits with code `1`;
 - not cache passwords beyond the run of a command.
 
 ## Branches and releases

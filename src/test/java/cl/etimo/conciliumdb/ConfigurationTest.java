@@ -4,6 +4,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 import cl.etimo.conciliumdb.core.ConciliumDbException;
+import cl.etimo.conciliumdb.core.ConfigLayout;
 import cl.etimo.conciliumdb.core.EnvironmentConfig;
 import cl.etimo.conciliumdb.core.JobConfig;
 import java.io.IOException;
@@ -47,8 +48,8 @@ class ConfigurationTest {
     return dir.resolve("job");
   }
 
-  private EnvironmentConfig qa(Map<String, String> env, String prefix, String... aliases) {
-    return EnvironmentConfig.load(dir.resolve("qa.yml"), "qa", List.of(aliases), env, prefix);
+  private EnvironmentConfig qa(Map<String, String> env, String... aliases) {
+    return EnvironmentConfig.load(dir.resolve("qa.yml"), "qa", List.of(aliases), env);
   }
 
   // ---- Job files ----
@@ -156,15 +157,15 @@ class ConfigurationTest {
   // ---- Environment configuration ----
 
   @Test
-  void environmentReadsSettingsAndDefaultsTheCredentialToTheAlias() throws IOException {
+  void environmentReadsTheSettingsOfEachAlias() throws IOException {
     // Spec: README.md > Environment configuration
     // Given
     write("qa.yml", QA);
     // When
-    EnvironmentConfig env = qa(NO_ENV, EnvironmentConfig.PREFIX, "CRM");
+    EnvironmentConfig env = qa(NO_ENV, "CRM");
     // Then
     assertThat(env.database("CRM").engine()).isEqualTo("postgresql");
-    assertThat(env.database("CRM").credential()).isEqualTo("CRM");
+    assertThat(env.database("CRM").username()).isEqualTo("sync_user");
     assertThat(env.protectedEnvironment()).isFalse();
   }
 
@@ -174,8 +175,7 @@ class ConfigurationTest {
     // Given
     write("qa.yml", QA);
     // When
-    EnvironmentConfig env =
-        qa(Map.of("CDB_CRM_URL", "jdbc:postgresql://other/crm"), EnvironmentConfig.PREFIX, "CRM");
+    EnvironmentConfig env = qa(Map.of("CDB_QA_CRM_URL", "jdbc:postgresql://other/crm"), "CRM");
     // Then
     assertThat(env.database("CRM").jdbcUrl()).isEqualTo("jdbc:postgresql://other/crm");
   }
@@ -187,43 +187,55 @@ class ConfigurationTest {
     EnvironmentConfig env =
         qa(
             Map.of(
-                "CDB_GL_ENGINE", "oracle",
-                "CDB_GL_URL", "jdbc:oracle:thin:@//h:1521/S",
-                "CDB_GL_USER", "u"),
-            EnvironmentConfig.PREFIX,
+                "CDB_QA_GL_ENGINE", "oracle",
+                "CDB_QA_GL_URL", "jdbc:oracle:thin:@//h:1521/S",
+                "CDB_QA_GL_USER", "u"),
             "GL");
     // Then
     assertThat(env.database("GL").engine()).isEqualTo("oracle");
   }
 
   @Test
-  void sourceOfAnotherEnvironmentReadsOnlySourcePrefixedVariables() {
-    // Spec: README.md > Environment configuration (CDB_SOURCE_*)
-    // Given
-    String prefix = EnvironmentConfig.prefixFor(true, "dev", "qa");
+  void eachEnvironmentReadsOnlyItsOwnVariables() {
+    // Spec: README.md > Environment configuration (environment variables)
+    // Given: one alias in two environments
     Map<String, String> vars =
         Map.of(
-            "CDB_CRM_ENGINE", "oracle",
-            "CDB_CRM_URL", "jdbc:oracle:thin:@//target:1521/S",
-            "CDB_CRM_USER", "target_user",
-            "CDB_SOURCE_CRM_ENGINE", "postgresql",
-            "CDB_SOURCE_CRM_URL", "jdbc:postgresql://source/crm",
-            "CDB_SOURCE_CRM_USER", "source_user");
+            "CDB_QA_CRM_ENGINE", "oracle",
+            "CDB_QA_CRM_URL", "jdbc:oracle:thin:@//target:1521/S",
+            "CDB_QA_CRM_USER", "target_user",
+            "CDB_DEV_CRM_ENGINE", "postgresql",
+            "CDB_DEV_CRM_URL", "jdbc:postgresql://source/crm",
+            "CDB_DEV_CRM_USER", "source_user");
     // When
     EnvironmentConfig source =
-        EnvironmentConfig.load(dir.resolve("dev.yml"), "dev", List.of("CRM"), vars, prefix);
-    EnvironmentConfig target = qa(vars, EnvironmentConfig.prefixFor(false, "dev", "qa"), "CRM");
+        EnvironmentConfig.load(dir.resolve("dev.yml"), "dev", List.of("CRM"), vars);
+    EnvironmentConfig target = qa(vars, "CRM");
     // Then
-    assertThat(prefix).isEqualTo(EnvironmentConfig.SOURCE_PREFIX);
     assertThat(source.database("CRM").jdbcUrl()).isEqualTo("jdbc:postgresql://source/crm");
     assertThat(target.database("CRM").jdbcUrl()).isEqualTo("jdbc:oracle:thin:@//target:1521/S");
   }
 
   @Test
-  void sourceOfTheSameEnvironmentUsesThePlainPrefix() {
-    // Spec: README.md > Environment configuration
+  void variablesWithoutAnEnvironmentNameAreNotRead() throws IOException {
+    // Spec: README.md > Environment configuration (environment variables)
+    // Given
+    write("qa.yml", QA);
+    // When
+    EnvironmentConfig env = qa(Map.of("CDB_CRM_URL", "jdbc:postgresql://other/crm"), "CRM");
     // Then
-    assertThat(EnvironmentConfig.prefixFor(true, "qa", "qa")).isEqualTo(EnvironmentConfig.PREFIX);
+    assertThat(env.database("CRM").jdbcUrl()).isEqualTo("jdbc:postgresql://qa-crm:5432/crm");
+  }
+
+  @Test
+  void environmentNamesAreLowerCaseLettersAndDigits() {
+    // Spec: README.md > Environment configuration (names)
+    // Then
+    assertThat(ConfigLayout.of("qa2", dir, dir).environment()).isEqualTo("qa2");
+    for (String name : List.of("QA", "qa_cl", "qa-cl", "2qa", "")) {
+      assertThatThrownBy(() -> ConfigLayout.of(name, dir, dir))
+          .hasMessageContaining("Invalid environment name");
+    }
   }
 
   @Test
@@ -232,33 +244,31 @@ class ConfigurationTest {
     // Given
     write("qa.yml", QA.replace("environment: qa\n", "environment: qa\nprotected: true\n"));
     // Then
-    assertThat(qa(NO_ENV, EnvironmentConfig.PREFIX, "CRM").protectedEnvironment()).isTrue();
+    assertThat(qa(NO_ENV, "CRM").protectedEnvironment()).isTrue();
   }
 
   @Test
   void protectedVariableProtectsButNeverUnprotectsAFile() throws IOException {
-    // Spec: README.md > Protected environments (CDB_PROTECTED)
+    // Spec: README.md > Protected environments (CDB_<ENV>_PROTECTED)
     // Given
     write("qa.yml", QA.replace("environment: qa\n", "environment: qa\nprotected: true\n"));
     // When
-    EnvironmentConfig withFalse =
-        qa(Map.of("CDB_PROTECTED", "false"), EnvironmentConfig.PREFIX, "CRM");
+    EnvironmentConfig withFalse = qa(Map.of("CDB_QA_PROTECTED", "false"), "CRM");
     // Then
     assertThat(withFalse.protectedEnvironment()).isTrue();
   }
 
   @Test
   void protectedVariableProtectsAnEnvironmentWithoutFile() {
-    // Spec: README.md > Protected environments (CDB_PROTECTED)
+    // Spec: README.md > Protected environments (CDB_<ENV>_PROTECTED)
     // When
     EnvironmentConfig env =
         qa(
             Map.of(
-                "CDB_PROTECTED", "true",
-                "CDB_GL_ENGINE", "oracle",
-                "CDB_GL_URL", "jdbc:oracle:thin:@//h:1521/S",
-                "CDB_GL_USER", "u"),
-            EnvironmentConfig.PREFIX,
+                "CDB_QA_PROTECTED", "true",
+                "CDB_QA_GL_ENGINE", "oracle",
+                "CDB_QA_GL_URL", "jdbc:oracle:thin:@//h:1521/S",
+                "CDB_QA_GL_USER", "u"),
             "GL");
     // Then
     assertThat(env.protectedEnvironment()).isTrue();
@@ -270,8 +280,8 @@ class ConfigurationTest {
     // Given
     write("qa.yml", QA);
     // Then
-    assertThatThrownBy(() -> qa(Map.of("CDB_PROTECTED", "yes"), EnvironmentConfig.PREFIX, "CRM"))
-        .hasMessageContaining("CDB_PROTECTED must be 'true' or 'false'");
+    assertThatThrownBy(() -> qa(Map.of("CDB_QA_PROTECTED", "yes"), "CRM"))
+        .hasMessageContaining("CDB_QA_PROTECTED must be 'true' or 'false'");
   }
 
   @Test
@@ -280,13 +290,33 @@ class ConfigurationTest {
     // Given: an environment that comes entirely from variables
     Map<String, String> vars =
         Map.of(
-            "CDB_PROTECTED", "",
-            "CDB_GL_ENGINE", "oracle",
-            "CDB_GL_URL", "jdbc:oracle:thin:@//h:1521/S",
-            "CDB_GL_USER", "u");
+            "CDB_QA_PROTECTED", "",
+            "CDB_QA_GL_ENGINE", "oracle",
+            "CDB_QA_GL_URL", "jdbc:oracle:thin:@//h:1521/S",
+            "CDB_QA_GL_USER", "u");
     // Then
-    assertThatThrownBy(() -> qa(vars, EnvironmentConfig.PREFIX, "GL"))
-        .hasMessageContaining("CDB_PROTECTED must be 'true' or 'false'");
+    assertThatThrownBy(() -> qa(vars, "GL"))
+        .hasMessageContaining("CDB_QA_PROTECTED must be 'true' or 'false'");
+  }
+
+  @Test
+  void protectedVariableOfAnotherEnvironmentDoesNotProtect() throws IOException {
+    // Spec: README.md > Protected environments (CDB_<ENV>_PROTECTED)
+    // Given
+    write("qa.yml", QA);
+    // Then
+    assertThat(qa(Map.of("CDB_PROD_PROTECTED", "true"), "CRM").protectedEnvironment()).isFalse();
+  }
+
+  @Test
+  void retiredProtectedVariableFailsInsteadOfBeingIgnored() throws IOException {
+    // Spec: README.md > Protected environments (CDB_PROTECTED is refused)
+    // Given
+    write("qa.yml", QA);
+    // Then
+    assertThatThrownBy(() -> qa(Map.of("CDB_PROTECTED", "true"), "CRM"))
+        .hasMessageContaining("CDB_PROTECTED is not read")
+        .hasMessageContaining("CDB_QA_PROTECTED");
   }
 
   @Test
@@ -295,7 +325,7 @@ class ConfigurationTest {
     // Given
     write("qa.yml", QA.replace("environment: qa\n", "environment: qa\nprotected: yes-please\n"));
     // Then
-    assertThatThrownBy(() -> qa(NO_ENV, EnvironmentConfig.PREFIX, "CRM"))
+    assertThatThrownBy(() -> qa(NO_ENV, "CRM"))
         .hasMessageContaining("'protected'")
         .hasMessageContaining("true or false");
   }
@@ -307,7 +337,7 @@ class ConfigurationTest {
       // Given
       write("qa.yml", QA.replace("environment: qa\n", "environment: qa\n" + declaration));
       // Then
-      assertThatThrownBy(() -> qa(NO_ENV, EnvironmentConfig.PREFIX, "CRM"))
+      assertThatThrownBy(() -> qa(NO_ENV, "CRM"))
           .hasMessageContaining("'protected'")
           .hasMessageContaining("true or false");
     }
@@ -319,21 +349,28 @@ class ConfigurationTest {
     // Given
     write("qa.yml", QA.replace("environment: qa", "environment: prod"));
     // Then
-    assertThatThrownBy(() -> qa(NO_ENV, EnvironmentConfig.PREFIX, "CRM"))
-        .hasMessageContaining("declares environment 'prod'");
+    assertThatThrownBy(() -> qa(NO_ENV, "CRM")).hasMessageContaining("declares environment 'prod'");
   }
 
   @Test
-  void environmentRejectsLowerCaseAliasesAndCredentials() throws IOException {
+  void environmentRejectsLowerCaseAliases() throws IOException {
     // Spec: README.md > Environment configuration (names)
     // Given
     write("qa.yml", QA.replace("  CRM:", "  crm:"));
     // Then
-    assertThatThrownBy(() -> qa(NO_ENV, EnvironmentConfig.PREFIX, "CRM"))
+    assertThatThrownBy(() -> qa(NO_ENV, "CRM"))
         .hasMessageContaining("Invalid database alias 'crm'");
-    write("qa.yml", QA + "    credential: crm_secret\n");
-    assertThatThrownBy(() -> qa(NO_ENV, EnvironmentConfig.PREFIX, "CRM"))
-        .hasMessageContaining("Invalid credential name 'crm_secret'");
+  }
+
+  @Test
+  void environmentRejectsACredentialFieldInsteadOfIgnoringIt() throws IOException {
+    // Spec: README.md > Environment configuration (no credential field)
+    // Given
+    write("qa.yml", QA + "    credential: CRM_SECRET\n");
+    // Then
+    assertThatThrownBy(() -> qa(NO_ENV, "CRM"))
+        .hasMessageContaining("'credential' of database 'CRM'")
+        .hasMessageContaining("looked up by the alias");
   }
 
   @Test
@@ -342,9 +379,9 @@ class ConfigurationTest {
     // Given
     write("qa.yml", QA);
     // Then
-    assertThatThrownBy(() -> qa(NO_ENV, EnvironmentConfig.PREFIX, "CRM", "GL"))
+    assertThatThrownBy(() -> qa(NO_ENV, "CRM", "GL"))
         .hasMessageContaining("'GL' is not fully defined")
-        .hasMessageContaining("CDB_GL_ENGINE");
+        .hasMessageContaining("CDB_QA_GL_ENGINE");
   }
 
   @Test
@@ -353,8 +390,7 @@ class ConfigurationTest {
     // Given
     write("qa.yml", QA.replace("engine: postgresql", "engine: mysql"));
     // Then
-    assertThatThrownBy(() -> qa(NO_ENV, EnvironmentConfig.PREFIX, "CRM"))
-        .hasMessageContaining("Unsupported engine 'mysql'");
+    assertThatThrownBy(() -> qa(NO_ENV, "CRM")).hasMessageContaining("Unsupported engine 'mysql'");
   }
 
   @Test
@@ -363,7 +399,7 @@ class ConfigurationTest {
     // Given
     write("qa.yml", QA);
     // When
-    String printed = qa(NO_ENV, EnvironmentConfig.PREFIX, "CRM").toString();
+    String printed = qa(NO_ENV, "CRM").toString();
     // Then
     assertThat(printed).doesNotContain("qa-crm").doesNotContain("sync_user");
   }
@@ -374,7 +410,6 @@ class ConfigurationTest {
     // Given
     write("qa.yml", "version: 1\nenvironment: [qa\npassword: hunter2\n");
     // Then
-    assertThatThrownBy(() -> qa(NO_ENV, EnvironmentConfig.PREFIX, "CRM"))
-        .hasMessageNotContaining("hunter2");
+    assertThatThrownBy(() -> qa(NO_ENV, "CRM")).hasMessageNotContaining("hunter2");
   }
 }

@@ -172,7 +172,7 @@ final class Workbench implements AutoCloseable {
   }
 
   private static Map<String, String> env() {
-    return Map.of("CDB_CREDENTIAL_SRC", "", "CDB_CREDENTIAL_TGT", "");
+    return Map.of("CDB_QA_SRC_PASSWORD", "", "CDB_QA_TGT_PASSWORD", "");
   }
 
   private String[] args(String... extra) {
