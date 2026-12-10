@@ -194,5 +194,12 @@ class CrossDeclaredConversionTest {
     Object invalid = stored(raw, (Object) new byte[] {(byte) 0xC3, 0x28}).getFirst();
     assertThatThrownBy(() -> Values.toTarget(invalid, raw.type(), text.type(), Encoding.UTF_8))
         .isInstanceOf(ValueException.class);
+    Object blank = stored(raw, (Object) new byte[] {0x41, 0x20}).getFirst();
+    for (Database database : List.of(oracle, postgresql)) {
+      Column padded = column(database, database == oracle ? "CHAR(5 CHAR)" : "char(5)");
+      assertThatThrownBy(() -> Values.toTarget(blank, raw.type(), padded.type(), Encoding.UTF_8))
+          .isInstanceOf(ValueException.class)
+          .hasMessageContaining("blank");
+    }
   }
 }

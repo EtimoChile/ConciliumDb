@@ -208,7 +208,9 @@ class DeclaredConversionTest {
     "VARCHAR(20), VARBINARY(20), 'ABC', hex, not hexadecimal",
     "VARCHAR(20), VARBINARY(20), 'AP8', base64, not base64",
     "VARCHAR(20), VARBINARY(20), 'AB==', base64, not base64",
-    "VARBINARY(20), VARCHAR(20), X'c328', utf-8, not valid UTF-8"
+    "VARBINARY(20), VARCHAR(20), X'c328', utf-8, not valid UTF-8",
+    "VARBINARY(20), CHAR(5), X'4120', utf-8, end in a blank",
+    "VARBINARY(20), CHAR(5), X'20', utf-8, end in a blank"
   })
   void aValueThatTheEncodingCannotKeepFails(
       String sourceType, String targetType, String literal, String encoding, String reason) {

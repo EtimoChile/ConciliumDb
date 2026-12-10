@@ -83,6 +83,8 @@ class H2Engine implements DatabaseEngine {
           ColumnType.of("postgresql", name, TypeFamily.EXACT_NUMBER, Types.NUMERIC)
               .withNumber(0, 0);
       case "CHARACTER VARYING" -> ColumnType.of("postgresql", name, TypeFamily.TEXT, Types.VARCHAR);
+      case "CHARACTER" ->
+          ColumnType.of("postgresql", name, TypeFamily.TEXT, Types.CHAR).withFixedLength(true);
       case "CHARACTER LARGE OBJECT" ->
           ColumnType.of("postgresql", name, TypeFamily.TEXT, Types.CLOB).withLob(true);
       case "BOOLEAN" -> ColumnType.of("postgresql", name, TypeFamily.BOOLEAN, Types.BOOLEAN);

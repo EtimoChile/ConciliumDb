@@ -167,9 +167,15 @@ public sealed interface ColumnConversion {
 
     @Override
     public Object convert(Object value, ColumnType source, ColumnType target) {
-      return value instanceof byte[] bytes
-          ? text(bytes)
-          : bytes(significant((String) value, source));
+      if (!(value instanceof byte[] bytes)) {
+        return bytes(significant((String) value, source));
+      }
+      String text = text(bytes);
+      if (target.fixedLength() && text.endsWith(" ")) {
+        throw new ValueException(
+            "the bytes end in a blank, which a CHAR target cannot tell from its padding");
+      }
+      return text;
     }
 
     private String text(byte[] bytes) {
