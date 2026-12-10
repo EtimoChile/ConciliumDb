@@ -6,7 +6,7 @@
 
   <groupId>cl.etimo</groupId>
   <artifactId>conciliumdb</artifactId>
-  <version>0.1.0-SNAPSHOT</version>
+  <version>0.1.0</version>
   <packaging>jar</packaging>
 
   <name>ConciliumDb</name>
@@ -156,7 +156,46 @@
         </configuration>
       </plugin>
 
-      <!-- The folder distribution (DEC-011) and DistributionIT are added with PEND-005. -->
+      <!-- Folder distribution (DEC-011): bin/ launchers and lib/ jars, as zip, tar.gz and a folder. -->
+      <plugin>
+        <groupId>org.apache.maven.plugins</groupId>
+        <artifactId>maven-assembly-plugin</artifactId>
+        <version>3.7.1</version>
+        <configuration>
+          <descriptors>
+            <descriptor>src/assembly/dist.xml</descriptor>
+          </descriptors>
+        </configuration>
+        <executions>
+          <execution>
+            <id>distribution</id>
+            <phase>package</phase>
+            <goals>
+              <goal>single</goal>
+            </goals>
+          </execution>
+        </executions>
+      </plugin>
+
+      <!-- Runs *IT classes after packaging, against the generated distribution folder. -->
+      <plugin>
+        <groupId>org.apache.maven.plugins</groupId>
+        <artifactId>maven-failsafe-plugin</artifactId>
+        <version>3.5.2</version>
+        <configuration>
+          <systemPropertyVariables>
+            <cdb.dist>${project.build.directory}/${project.build.finalName}-dist/conciliumdb</cdb.dist>
+          </systemPropertyVariables>
+        </configuration>
+        <executions>
+          <execution>
+            <goals>
+              <goal>integration-test</goal>
+              <goal>verify</goal>
+            </goals>
+          </execution>
+        </executions>
+      </plugin>
 
       <!-- Coverage: unit tests, and with the container profiles also the integration tests. -->
       <plugin>

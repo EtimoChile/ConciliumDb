@@ -6,7 +6,7 @@ ConciliumDb reads a selected scope of rows from a source table and from a target
 
 ConciliumDb may synchronize **any environment, production included**. Environments marked as protected need an explicit confirmation on every run (see [Protected environments](#protected-environments)). It does not create tables, schemas or other objects, does not change what values mean, and does not replicate changes continuously.
 
-> **Project status:** specification (0.x, not implemented yet). This README is the initial contract; behavior and configuration may change before the first release (see [`CHANGELOG.md`](CHANGELOG.md)). ConciliumDb is a sibling of [InitiumDb](https://github.com/EtimoChile/InitiumDb) and reuses its design criteria, configuration model, secrets handling and SQL hooks.
+> **Project status:** 0.x: the four commands are implemented and published as releases. This README is the contract; behavior and configuration may change between 0.x releases (see [`CHANGELOG.md`](CHANGELOG.md)). ConciliumDb is a sibling of [InitiumDb](https://github.com/EtimoChile/InitiumDb) and reuses its design criteria, configuration model, secrets handling and SQL hooks.
 
 ## Overview
 
@@ -14,7 +14,7 @@ ConciliumDb may synchronize **any environment, production included**. Environmen
 - **Diff before you sync.** `cdb-diff` runs the same merge as `cdb-sync` and reports what would change, table by table, without writing.
 - **Across engines.** Keys are ordered in a binary order that every supported engine can produce and that a Java comparator reproduces, so an Oracle stream and a PostgreSQL stream can be merged with each other.
 - **Values are compared as the target would store them.** A source value is converted to what the target column would hold before it is compared, so engine differences (Oracle's `''` as `NULL`, `CHAR` padding, `1` and `1.00`) do not show up as false differences.
-- **Columns may change type.** A column stored as `NUMBER(1)` on one side and `boolean` on the other, or as a number in one and text in the other, is converted automatically, as long as the conversion is exact both ways.
+- **Columns may change type.** A column stored as `NUMBER(1)` on one side and `boolean` on the other, or as a number in one and text in the other, is converted automatically into the target's standard form, as long as the conversion keeps the value.
 - **Nothing changes silently.** Where the target would round, truncate or replace a value, or a conversion would lose information, ConciliumDb fails instead of writing it.
 - **Only what differs is written.** Equal rows are left untouched; a second run on a synchronized target writes nothing.
 - **Logical and physical configuration are separate.** A job references logical database aliases; environment configuration maps them to JDBC connections.
@@ -46,24 +46,24 @@ while s or t:
 
 - **Scope.** Both sides are read with `SELECT <columns> FROM <table> [WHERE <where>] ORDER BY <key>`. The scope decides what a delete can reach: with `delete: true`, a target row inside the scope that the source does not have is deleted; rows outside the scope are never read and never touched.
 - **Duplicate keys.** When the key is not unique (a declared `key` on a table without a primary key), rows with the same key form a group on each side. Rows identical on both sides are matched first and left alone; the remaining pairs become updates, extra source rows inserts and extra target rows deletes (with `delete: true`). This is the multiset merge of InitiumDb's DEC-027.
-- **Row locator.** The target is read with its row locator (`ROWID` on Oracle, `ctid` on PostgreSQL), and every `UPDATE` and `DELETE` addresses the row by that locator. Tables without a primary key can therefore be synchronized when a `key` is declared.
+- **Row locator.** The target is read with its row locator (`ROWID` on Oracle, `ctid` on PostgreSQL), and every `UPDATE` and `DELETE` addresses the row by that locator and also checks the key values read with it. Tables without a primary key can therefore be synchronized when a `key` is declared.
 - **Order check.** Both streams are checked to be strictly ordered under the comparator while they are read (non-decreasing for a declared non-unique key). An inversion means the database did not sort the way the comparator expects; the table fails naming the side, so a wrong order can never become wrong deletes.
 
 ## Scope and design principles
 
 1. **Any environment, with guard rails.** Production may be a source or a target. `cdb-diff` writes nothing and is the way to review a synchronization before running it; an environment declared `protected` is written only with `--confirm` naming it. A YAML environment label is not a security boundary: restricted database accounts and independently verified connection settings remain the real protection.
 2. **Four executables only.** `cdb-diff` and `cdb-sync` operate on data; `cdb-init` and `cdb-crypt` set up configuration and local secrets.
-3. **Sequential execution.** No parallelism or dependency graph. The author of the job controls the order of steps and tables.
+3. **Sequential execution.** No parallelism or dependency graph. The author of the job controls the order of transfers and tables.
 4. **No database installation.** No ConciliumDb tables, triggers, logs, locks, users, roles, grants, sequences or other objects are created. Target tables must already exist.
 5. **No automatic recovery.** No persisted execution state or resume-from-checkpoint logic. A synchronization is idempotent: re-running it finishes what a failed run left.
 6. **Database-enforced integrity.** Existing foreign keys and constraints remain authoritative. If a change violates a constraint, the target database reports an error and the command fails.
 7. **Minimal privilege.** `cdb-diff` needs `SELECT` on both sides; `cdb-sync` needs `SELECT` on the source and `SELECT`, `INSERT`, `UPDATE` (and `DELETE` for tables with `delete: true`) on the target, plus what its SQL hooks require.
-8. **Conversion, not transformation.** A value may change type when the conversion is exact both ways (see [Type conversions](#type-conversions)); its meaning never changes. Recoding values (`'Y'`/`'N'` into `true`/`false`), masking, splitting or joining columns belong in SQL hooks or in a view the source reads.
+8. **Conversion, not transformation.** A value may change type when the conversion keeps it whole (see [Type conversions](#type-conversions)); its meaning never changes. The only recodings are those [declared per column](#declared-conversions), such as `'Y'`/`'N'` into `true`/`false`; other recodings, masking, splitting or joining columns belong in SQL hooks or in a view the source reads.
 9. **Not a replication tool.** No change data capture, no continuous synchronization, no conflict resolution between two writers: the source wins, once, when the command runs.
 
 ## Installation
 
-Releases will be published on the project's GitHub page, under **Releases**, with the same layout as InitiumDb:
+Releases are published on the project's GitHub page, under **Releases**, with the same layout as InitiumDb:
 
 ```text
 conciliumdb/
@@ -80,7 +80,7 @@ Each release attaches `conciliumdb-<version>-dist.zip`, `conciliumdb-<version>-d
 ## Commands
 
 ```bash
-cdb-diff --job path/to/jobs/crm-to-qa --environment qa [--source-environment dev] [--config-dir dir]
+cdb-diff --job path/to/jobs/crm-to-qa --environment qa [--source-environment dev] [--config-dir dir] [--report differences.csv]
 cdb-sync --job path/to/jobs/crm-to-qa --environment qa [--source-environment dev] [--config-dir dir] [--confirm qa]
 cdb-init --job path/to/jobs/crm-to-qa --environment qa --pair CRM:CRM [--pair oracle:GL:postgresql:GL ...] [--source-environment dev] [--config-dir dir]
 cdb-crypt --environment qa [--job path/to/jobs/crm-to-qa] [--config-dir dir]
@@ -94,25 +94,43 @@ Every command accepts `--help` (or `-h`) and `--version`; both write to standard
 
 1. Read the job definition and the environment configurations.
 2. Resolve each source and target alias and its credentials.
-3. Validate every table of the step (below) before reading any row.
+3. Validate every table of the transfer (below) before reading any row.
 4. Merge each table in its declared order and count the differences.
 5. Exit successfully only if every table was compared.
 
-`cdb-diff` never writes to either database and runs no SQL hooks. It reports, per table, the rows read on each side and how many would be inserted, updated, deleted and left unchanged, followed by a line per step:
+`cdb-diff` never writes to either database and runs no SQL hooks. It converts every value that `cdb-sync` would write, so a value that would be [altered](#comparing-values) fails `cdb-diff` too; what only the target can reject, such as a constraint, shows up in `cdb-sync`. It reports, per table, the rows read on each side and how many would be inserted, updated, deleted and left unchanged, followed by a line per transfer:
 
 ```text
 CUSTOMER: 12000 source, 11998 target: 3 to insert, 5 to update, 1 to delete, 11992 unchanged in 1.84 s
-Step CRM (dev) -> CRM (qa) 1 of 2: 2 table(s), 9 difference(s) in 2.31 s
+Transfer CRM (dev) -> CRM (qa) 1 of 2: 2 table(s), 9 difference(s) in 2.31 s
 ```
 
 `cdb-diff` exits with `0` when every table is in sync, `2` when it finds at least one difference, and `1` on any failure, so a pipeline can use it as a check (`cdb-diff ... || [ $? -eq 2 ]` tolerates differences, plain `cdb-diff ...` requires none). It prints counts only, never values or keys.
+
+#### Difference report
+
+`--report <path>` also writes which rows differ to a CSV file (UTF-8, RFC 4180), one line per difference counted:
+
+```text
+source,target,table,difference,key,columns
+CRM,CRM,CUSTOMER,insert,"{""ID"":""1041""}",[]
+CRM,CRM,CUSTOMER,update,"{""ID"":""1007""}","[""EMAIL"",""STATUS""]"
+CRM,CRM,CUSTOMER,delete,"{""ID"":""993""}",[]
+```
+
+- `source` and `target` are the aliases of the transfer, `table` the source table, and `difference` is `insert`, `update` or `delete`.
+- `key` is a JSON object from each key column, by its source name, to its value as the target stores it: a string, or `null` for `NULL`. Numbers are written without exponent, dates and times in ISO 8601 (`2026-01-31T00:00`, with `Z` for a timestamp with time zone) and binary values in hexadecimal. With a declared key that is not unique, it names a group of rows, not one row.
+- `columns` is a JSON array of the source names of the columns that differ in an update, and empty otherwise.
+- No other value is written: the file holds keys, never the values of other columns.
+
+The file is written only when `--report` is given, and only to that path: `cdb-diff` never overwrites a file, so it fails before reading when the path exists or cannot be created, and a run that fails removes the report. A process that is killed or interrupted cannot remove it: a report is complete only when `cdb-diff` printed its closing `Report:` line. Keys can be personal data: protect the file as the data it describes, and delete it when it is no longer needed. On POSIX file systems it is created readable by its owner only; on others it takes the permissions of its directory.
 
 ### `cdb-sync`
 
 1. Read the job definition and the environment configurations.
 2. Resolve each source and target alias and its credentials.
-3. Process the job's steps sequentially. For each step: validate every table, run the optional hook `<SOURCE>.<TARGET>.pre.sql` on the target, merge and apply each table in declared order, run deferred deletes, then run the optional hook `<SOURCE>.<TARGET>.post.sql` on the target.
-4. Exit successfully only if every step completes.
+3. Process the job's transfers sequentially. For each transfer: validate every table, run the optional hook `<SOURCE>.<TARGET>.pre.sql` on the target, merge and apply each table in declared order, run deferred deletes, then run the optional hook `<SOURCE>.<TARGET>.post.sql` on the target.
+4. Exit successfully only if every transfer completes and every update and delete changed its row (see [Applying changes](#applying-changes)).
 
 Before anything is read, `cdb-sync` refuses to run when a target environment is [protected](#protected-environments) and `--confirm` does not name it.
 
@@ -120,19 +138,22 @@ The output has the same shape as `cdb-diff`, in the past tense (`3 inserted, 5 u
 
 ### Validation
 
-Before the pre hook of a step runs, every table of the step is checked on both sides, and the first problem fails the step naming the table and the reason:
+Before the pre hook of a transfer runs, every table of the transfer is checked on both sides, and the first problem fails the transfer naming the table and the reason:
 
 - the table exists on both sides (after [name mapping](#names-across-engines));
-- every source column has a target column, and every pair of columns has the same type family or an [automatic conversion](#type-conversions);
+- every source column has a target column, and every pair of columns has the same type family, an [automatic conversion](#type-conversions) or a [declared](#declared-conversions) one;
+- every declared conversion names a synchronized, non-key source column whose pair of types it applies to;
 - the key (the declared `key`, or the source's primary key) exists on both sides, has supported key types (see [Key order](#key-order)), has the same type family on both sides and is not nullable on the target unless declared;
 - a table without a primary key on the source declares a `key`;
+- no key column is computed by the target, since it could not be given the source's value;
+- `hint` and `targetHint` do not contain `/*` or `*/`;
 - the source and the target are not the same table of the same database (same JDBC URL, user, schema and table).
 
 Target columns that the source does not have are left untouched by updates and take their default on inserts; they are listed once in the output. Computed columns of the target (PostgreSQL `GENERATED ALWAYS AS (...) STORED`, Oracle virtual columns) are never written.
 
 ## Job configuration
 
-A job is a directory: `--job` names it and its name is the job name. It holds a `job.yml` and, for each step, files whose names are fixed by convention (InitiumDb DEC-009).
+A job is a directory: `--job` names it and its name is the job name. It holds a `job.yml` and, for each transfer, files whose names are fixed by convention (InitiumDb DEC-009).
 
 ```text
 jobs/
@@ -144,18 +165,21 @@ jobs/
     GL.GL_COPY.tables.yml
 ```
 
-`job.yml` lists the steps, in order:
+`job.yml` lists the transfers. A transfer is independent of the others: it has its own tables file, connections, snapshot, hooks and limits, and the order in the file only fixes the order of execution and of the log.
 
 ```yaml
 version: 1
-steps:
+preflight: true        # optional, default true: see "Limits" in the tables file
+transfers:
   - source: CRM
     target: CRM
   - source: GL
     target: GL_COPY
 ```
 
-Each step pairs a source alias with a target alias. For each step the job directory holds:
+`preflight: false` turns off the counting pass that checks the limits (see [Limits](#limits)) for the whole job, not for any one transfer; the limits are then not checked and `cdb-sync` prints `Limits not checked` for each transfer that has some. It must be `true` or `false`.
+
+Each transfer pairs a source alias with a target alias and reconciles the target with the source, which does not change. The key was called `steps` before: a `job.yml` that still has it fails, naming `transfers`. For each transfer the job directory holds:
 
 | File | Used by | Purpose |
 | --- | --- | --- |
@@ -178,6 +202,8 @@ target:
 tables:
   - name: CUSTOMER
     where: STATUS = 'ACTIVE'
+    hint: PARALLEL(4)
+    targetHint: Set(work_mem "256MB")
     delete: true
   - name: ACCOUNT
     where: CUSTOMER_ID IN (SELECT CUSTOMER_ID FROM CUSTOMER WHERE STATUS = 'ACTIVE')
@@ -200,18 +226,46 @@ Per table:
 | `targetName` | `name`, after `nameCase` | target table |
 | `where` | none: whole table | condition on the source (subqueries allowed), sent as written |
 | `targetWhere` | `where` | condition on the target; give it when the target needs other names or another dialect |
+| `hint` | none | optimizer hint for the source read, without the `/*+ */` delimiters |
+| `targetHint` | none (not inherited from `hint`) | optimizer hint for the target read, without the `/*+ */` delimiters |
 | `key` | source primary key | ordered list of source columns that identify a row; required for a table without a primary key |
 | `delete` | `false` | delete target rows of the scope that the source does not have |
 | `columns` | none | map of source column to target column, for names that `nameCase` does not produce |
 | `exclude` | none | source columns not synchronized (neither compared nor written) |
+| `limits` | none | most inserts, updates and deletes `cdb-sync` may apply to the table: see [Limits](#limits) |
+| `conversions` | none | map of source column to a [declared conversion](#declared-conversions) |
+
+An unknown field fails the file, so that a misspelled option is never silently ignored.
 
 `where` and `targetWhere` must select the same logical scope. ConciliumDb cannot check that: a narrower target scope hides target rows from deletes, and a wider one makes them deletable. Free `SELECT` statements are not accepted, for the reasons of InitiumDb's DEC-027: the row locator and the key order cannot be added reliably to an arbitrary query. To synchronize the result of a join or an expression, read it from a view on the source.
 
-The order of `tables` is significant: inserts and updates are applied table by table in that order (parents before children), deletes in the reverse order at the end of the step.
+`hint` and `targetHint` are sent as written inside a `/*+ ... */` comment on the read of their side; the engine decides where the comment goes: right after `SELECT` on Oracle, and before the statement on PostgreSQL, where it takes effect only if the [pg_hint_plan](https://github.com/ossc-db/pg_hint_plan) extension is loaded (otherwise it is an ordinary comment). They apply only to the reads, never to the inserts, updates and deletes on the target. `targetHint` does not default to `hint`, because a hint is specific to one engine and one database's plan. A hint that contains `/*` or `*/` fails validation. ConciliumDb does not check a hint's meaning: Oracle silently ignores an invalid hint and pg_hint_plan only reports it as a message, so look at the plan to confirm it is used. A hint changes how rows are read, never which rows: the scope is `where`/`targetWhere` and the order is the key order, which every stream is checked against.
+
+The order of `tables` is significant: inserts and updates are applied table by table in that order (parents before children), deletes in the reverse order at the end of the transfer.
+
+### Limits
+
+A wrong `where`, an empty source or swapped environments make inserts and updates as harmful as deletes, so `limits` bounds each kind of change of a table:
+
+```yaml
+tables:
+  - name: CUSTOMER
+    delete: true
+    limits:
+      inserts: unlimited          # a first load into an empty target
+      updates: 5%                 # of the larger of the source and target rows in scope
+      deletes: {max: 100, percent: 5}   # both must hold
+```
+
+Each of `inserts`, `updates` and `deletes` is optional (a kind without a limit is not checked) and is a number of rows (`100`, `0` allows none), a percentage between 0 and 100 (`5%`), both (`{max: 100, percent: 5}`, and each must hold) or `unlimited`. The percentage is of `max(source rows, target rows)` within the scope of `where` and `targetWhere`, the same base for every kind, so an empty source (all deletes) and an empty target (all inserts) both reach 100%. Unknown kinds or fields fail the file.
+
+When a limit applies, `cdb-sync` first runs a read-only counting pass, in a snapshot of its own that ends before the pre hook: it counts what `cdb-diff` would find, without writing. If a count exceeds its limit the transfer fails (exit `1`) before anything is written, naming the table, the kind, the count and the limit, never keys or values; earlier transfers stay committed. Otherwise the transfer is applied as usual. The pass reads both sides twice, and the counts describe the target before any hook: what a hook changes is not limited. Without any limit no pass runs, and `cdb-diff` never checks limits. `preflight: false` in `job.yml` turns the pass off.
+
+A protected environment can declare default limits, see [Protected environments](#protected-environments).
 
 ### Names across engines
 
-Fields that name objects (`schema`, `name`, `targetName`, keys of `columns`, `key`, `exclude`) are written **exactly as in the data dictionary**, with the same case, and are double-quoted in the generated SQL (InitiumDb DEC-005). `where`, `targetWhere` and hooks are SQL sent unchanged, so the engine's own case and quoting rules apply.
+Fields that name objects (`schema`, `name`, `targetName`, keys of `columns` and `conversions`, `key`, `exclude`) are written **exactly as in the data dictionary**, with the same case, and are double-quoted in the generated SQL (InitiumDb DEC-005). `where`, `targetWhere`, `hint`, `targetHint` and hooks are SQL sent unchanged, so the engine's own case and quoting rules apply.
 
 Because Oracle stores unquoted names in upper case and PostgreSQL in lower case, `target.nameCase` maps source names to target names when no explicit name is given: `exact` (default), `lower` or `upper`. It applies to the target table name and to every target column name; `targetName` and `columns` override it. A mapping that makes two source columns land on the same target column fails validation.
 
@@ -221,16 +275,16 @@ The merge needs both streams in the same order, and it needs to know that order 
 
 | Key type | Canonical order | Oracle `ORDER BY` | PostgreSQL `ORDER BY` |
 | --- | --- | --- | --- |
-| Text | Unicode code points (the byte order of UTF-8) | `NLSSORT(k, 'NLS_SORT=BINARY')` on a Unicode database character set | `k COLLATE "C"` on a UTF-8 database |
+| Text | Unicode code points (the byte order of UTF-8) | `NLSSORT(k, 'NLS_SORT=BINARY')` on an `AL32UTF8` database character set | `k COLLATE "C"` on a UTF-8 database |
 | Exact number | numeric value (`1` = `1.00`) | `k` | `k` |
 | Date and timestamp without time zone | local date-time | `k` | `k` |
 | Timestamp with time zone | instant | `SYS_EXTRACT_UTC(k)` | `k` |
 | Binary (`RAW`, `bytea`) | unsigned bytes, shorter prefix first | `k` | `k` |
 | `NULL` | first | `NULLS FIRST` | `NULLS FIRST` |
 
-- On Oracle `''` is `NULL`; a key value that is `''` in a PostgreSQL source sorts with the `NULL`s when the target is Oracle, because the comparison uses the target's view of the value (see [Comparing values](#comparing-values)). A `CHAR` key compares blank-padded.
-- A database whose character set does not sort in code point order under its binary sort (for example an Oracle single-byte set such as `WE8MSWIN1252`) cannot produce the canonical order for text keys: validation fails for such text keys. Supporting them needs an external sort (see [Open questions](#open-questions)).
-- Binary floating point, LOBs, intervals, `json`, arrays and object types cannot be key columns, nor can Oracle text keys longer than the `NLSSORT` limit.
+- On Oracle `''` is `NULL`; a key value that is `''` in a PostgreSQL source sorts with the `NULL`s when the target is Oracle, because the comparison uses the target's view of the value (see [Comparing values](#comparing-values)). An Oracle `CHAR` key compares blank-padded, as Oracle does; a PostgreSQL `char(n)` key ignores its trailing blanks, as PostgreSQL does (a trailing tab or line break stays significant in both).
+- A database whose character set does not sort in code point order under its binary sort (for example an Oracle single-byte set such as `WE8MSWIN1252`) cannot produce the canonical order for text keys: validation fails for such text keys. Oracle `NCHAR` and `NVARCHAR2` keys fail for the same reason: the national character sets (`AL16UTF16`, `UTF8`) sort characters outside the Basic Multilingual Plane in UTF-16 order, not code point order. Supporting them needs an external sort, which is not implemented (see [Planned and deferred](#planned-and-deferred)).
+- Binary floating point, booleans, LOBs, intervals, `uuid`, `json`, arrays and other engine-specific or object types cannot be key columns, nor can Oracle text keys longer than the `NLSSORT` limit of 2000 bytes (`DATA_LENGTH`).
 - Key columns are never converted: a key must have the same type family on both sides, because a number and its text sort differently (`9` < `10`, but `'10'` < `'9'`) and the two streams would not be in the same order.
 - The order check of [How the merge works](#how-the-merge-works) guards every stream: an engine that does not deliver the canonical order fails the table instead of producing wrong inserts and deletes.
 
@@ -238,16 +292,16 @@ The merge needs both streams in the same order, and it needs to know that order 
 
 Each column pair is compared in a canonical value model, after converting the source value **to what the target column would store**:
 
-- **Text** compares by code points. Trailing blanks of `CHAR` columns are not significant. On an Oracle target, `''` is `NULL`. Text that the target's character set cannot represent fails the table (it would be stored as a replacement character).
-- **Exact numbers** compare by value, so `1` and `1.00` are equal. A value with more digits than the target's precision or scale fails the table (the target would round it).
+- **Text** compares by code points. Trailing blanks of `CHAR` columns are not significant, but an all-blank value is not an empty one. A value longer than a PostgreSQL `varchar(n)` fails, as PostgreSQL would silently drop its excess trailing blanks. On an Oracle target, `''` (and an empty `RAW`) is `NULL`; an empty `CLOB`, `NCLOB` or `BLOB` stays an empty LOB, distinct from `NULL`. Text that the target's character set cannot represent fails the table (it would be stored as a replacement character): on Oracle, a Unicode character set (`AL32UTF8`, `UTF8`, `AL16UTF16`) holds every character and the known single-byte sets (`WE8MSWIN1252`, `WE8ISO8859P1` and the like) are checked value by value, while a text column in any other character set fails validation; PostgreSQL rejects such a character on its own.
+- **Exact numbers** compare by value, so `1` and `1.00` are equal. A value with more digits than the target's precision or scale fails the table (the target would round it); an Oracle `NUMBER` without precision keeps 38 significant digits. Zero fits every exact column. A PostgreSQL `numeric` `NaN` or infinity, which no Oracle `NUMBER` and no exact number holds, fails the table when read.
 - **Binary floating point** compares bit for bit, with every `NaN` equal to `NaN`. A float copied to an exact column is converted through its shortest decimal form and must fit as above.
 - **Dates and timestamps without time zone** compare as local date-times, never through the JVM's time zone (InitiumDb DEC-015). A time of day or a fraction of a second that the target type cannot hold (Oracle `DATE` has no fraction, PostgreSQL `date` no time) fails the table unless it is zero.
 - **Timestamps with time zone** compare as instants.
 - **Binary values** compare byte for byte.
-- **LOBs** (`CLOB`, `NCLOB`, `BLOB`, PostgreSQL `text` and `bytea` of any size) are compared by streaming both values chunk by chunk, in bounded memory. Within one engine they may instead be compared in SQL, as in InitiumDb's DEC-027, so that unchanged LOBs never travel.
+- **LOBs** (Oracle `CLOB`, `NCLOB`, `BLOB`) are compared by streaming both values chunk by chunk, in bounded memory. PostgreSQL `text` and `bytea` are ordinary columns, read whole. Within one engine they may instead be compared in SQL, as in InitiumDb's DEC-027, so that unchanged LOBs never travel.
 - **`NULL`** equals only `NULL`.
 
-When the two columns have different types, the source value is first [converted](#type-conversions) to the target's type and then compared as above.
+When the two columns have different types, the source value is first [converted](#type-conversions) to the target's type. When one of the two is text, the comparison then happens in the other side's family, as Oracle compares a `NUMBER` with a `VARCHAR2`: a target text `'1.20'` already holds a source number `1.2`, and is left as it is; a target text that is not a value of that family (`'abc'` against a number) is a difference.
 
 The rule in all cases: **no silent alteration**. Where the target would accept a value but change it (rounding, truncation of a fraction, character replacement), or a conversion would lose information, ConciliumDb fails the table, naming the table, the column and the position of the row, never the value. Where the target rejects a value on its own (a text longer than the column, a constraint), the target's error is reported. In both cases the batches committed before stay committed.
 
@@ -265,54 +319,79 @@ Types are grouped in families:
 | Binary | `RAW`, `BLOB` | `bytea` |
 | Boolean | `BOOLEAN` (23ai) | `boolean` |
 
-Columns of the same family are compared and written directly, under the rules above. Columns of different families are converted automatically when the pair is in the table below. A conversion is accepted only if it is **exact in both directions**: converting the result back gives the original value. A value that cannot be converted exactly fails the table, naming the table, the column and the row position, never the value.
+Columns of the same family are compared and written directly, under the rules above. Columns of different families are converted automatically when the pair is in the table below. Synchronization goes one way, so a value is written in the **target's standard form**, and the conversion is accepted only if it **keeps the value**: nothing rounded, truncated or dropped. Two texts with the same value (`'1.20'` and `'1.2'`) become the same number; that is not a loss, since the target holds the value, not the notation. A value that cannot be converted without loss, or a text that is not a value of the target's family (`'abc'` into a number), fails the table, naming the table, the column and the row position, never the value.
 
 | Source family | Target family | Conversion |
 | --- | --- | --- |
 | Boolean | Exact number | `true` → `1`, `false` → `0` |
 | Exact number | Boolean | `1` → `true`, `0` → `false`; any other number fails |
-| Exact number | Binary floating point | only if the double (or float) holds the decimal exactly (`0.5` yes, `0.1` no) |
+| Exact number | Binary floating point | only if the double (or float) holds the number exactly (`0.5` yes, `0.1` no) |
 | Binary floating point | Exact number | through its shortest decimal form (`0.1`), which must fit the target's precision and scale; `NaN` and the infinities fail |
-| Exact number | Text | plain notation with the scale as stored, no exponent, no grouping: `12345`, `-1234.50` |
-| Text | Exact number | strict parse of that notation (optional `-`, digits, optional `.` and digits); spaces, `+`, exponents, grouping and locale separators fail |
+| Exact number | Text | plain notation with the source column's declared scale (the value's own when none is declared), no exponent, no grouping: `12345`, `-1234.50` |
+| Text | Exact number | a decimal numeral in ASCII digits: optional sign, digits with an optional `.` (`.5` and `5.` too), optional exponent (`+01`, `1.20`, `1e3`, `-0`); its value must fit the target's precision and scale (`1.20` into `numeric(10,1)` is `1.2`, `1.25` fails); blanks, grouping, locale separators, `NaN`, hexadecimal and anything else fail |
 | Binary floating point | Text | shortest decimal form that reads back to the same value (`0.1`, `4.9E-324`, `NaN`, `Infinity`) |
-| Text | Binary floating point | strict parse of that form; it must read back to the same text |
+| Text | Binary floating point | a decimal numeral as above, or exactly `NaN`, `Infinity`, `-Infinity`; the double (or float) must keep its value: its shortest decimal form has the text's value (`0.10` yes, `0.10000000000000001` no), and a value beyond its range fails |
 | Date and time | Text | `yyyy-MM-dd` for a date, `yyyy-MM-dd HH:mm:ss` with a fraction without trailing zeros (`2026-11-27 13:45:00.123`) for a timestamp |
-| Text | Date and time | strict parse of those forms, also with an ISO `T`; anything else fails |
+| Text | Date and time | `yyyy-MM-dd`, or `yyyy-MM-dd HH:mm:ss` with a blank or an ISO `T` and an optional fraction of one to nine digits; the value must fit the target (a time of day fails into a date, a fraction finer than it keeps fails); anything else fails |
 | Date | Timestamp | at midnight |
 | Timestamp | Date | only if the time of day is zero; Oracle `DATE` holds a time of day, so it is a timestamp to PostgreSQL `timestamp` and a date only to PostgreSQL `date` under this rule |
 
-Comparison happens after the conversion, in the target's type, so the target holds exactly the converted value: a target text `'01'` against a source number `1` is a difference, and becomes `'1'`. Conversions never depend on the locale, the time zone or the session settings of either database or of the JVM.
+A text written into a text column is the source value in the target's standard form above, so a new or changed row gets `'1'` for the number `1`; a target text that already holds the value in another notation (`'01'`) is not a difference (see [Comparing values](#comparing-values)). Conversions never depend on the locale, the time zone or the session settings of either database or of the JVM (a time zone is used only when [declared](#declared-conversions)).
 
-Not converted automatically, because they need information the columns do not carry, and failing validation: a timestamp with time zone and one without (which zone?), text that encodes a boolean (`'Y'`/`'N'`, `'S'`/`'N'`, `'T'`/`'F'`), binary and text (which encoding?), and LOBs and their non-LOB counterparts of another family. See [Open questions](#open-questions).
+Not converted automatically, because they need information the columns do not carry, and failing validation: a timestamp with time zone and one without (which zone?), text that encodes a boolean (`'Y'`/`'N'`, `'S'`/`'N'`, `'T'`/`'F'`), binary and text (which encoding?), and LOBs and their non-LOB counterparts of another family. All but the LOBs can be [declared per column](#declared-conversions).
 
 Engine-specific types (PostgreSQL `json`, `jsonb`, arrays, enums, `interval`, `inet`; Oracle `INTERVAL`, object types, `XMLTYPE`) are synchronized only between two databases of the same engine, in the engine's own text form, as InitiumDb does (InitiumDb DEC-018).
 
-Identity columns keep the source's values: `GENERATED BY DEFAULT` on both engines, and on PostgreSQL also `GENERATED ALWAYS`, inserted with `OVERRIDING SYSTEM VALUE` and left out of updates. An Oracle `GENERATED ALWAYS` identity cannot be written: such a target column fails validation unless it is excluded. Writing keys does not advance a target identity or sequence; resynchronize it in the post hook (see [Hook variables](#sql-hooks)).
+Identity columns keep the source's values: `GENERATED BY DEFAULT` on both engines, and on PostgreSQL also `GENERATED ALWAYS`, inserted with `OVERRIDING SYSTEM VALUE` and left out of updates (a matched row whose value differs there fails the table, since no update can change it). An Oracle `GENERATED ALWAYS` identity cannot be written: such a target column fails validation unless it is excluded. Writing keys does not advance a target identity or sequence; resynchronize it in the post hook (see [Hook variables](#sql-hooks)).
+
+#### Declared conversions
+
+`conversions`, in a table of the tables file, gives the information a pair of columns does not carry. It is keyed by source column, and each column declares exactly one of:
+
+```yaml
+tables:
+  - name: CUSTOMER
+    conversions:
+      CREATED_AT: {timeZone: America/Santiago}
+      ACTIVE: {boolean: {true: 'Y', false: 'N'}}
+      PHOTO_HASH: {encoding: hex}
+```
+
+| Declaration | Between | Conversion |
+| --- | --- | --- |
+| `timeZone` | a timestamp without time zone (or a date) and one with | the side without time zone holds local times of that zone: a region (`America/Santiago`) or a fixed offset (`'+00:00'`, `UTC`). A local time that the zone's clocks skip fails, and so does one that they repeat, in both directions, since it would not say which instant it was; infinite timestamps fail |
+| `boolean` | a boolean and text | `true` and `false` are each written and read as the given text, compared exactly (case included; the blanks that pad a `CHAR` aside). Any other text fails, in the source; in a target text it is a difference. The texts must differ, be non-empty and not end in a blank; quote those that YAML would read as something else (`yes`, `1`) |
+| `encoding` | binary and text | `hex` (two digits per byte; written in upper case, read in either), `base64` (RFC 4648 with padding, no line breaks) or `utf-8` (the binary side holds the UTF-8 bytes of the text). A text that is not in the encoding, or bytes that are not valid UTF-8, fail; so do bytes ending in a blank (`0x20`) into a `CHAR`, whose padding would hide it |
+
+Each works in both directions, whichever side is the source, and `NULL` stays `NULL`. As with the automatic conversions, the result must fit the target ([Comparing values](#comparing-values)), failures name the table, the column and the row position, never the value, and a target text that already holds the value is not updated (`ab` holds the byte that would be written as `AB`). The zone rules are those of the Java runtime that runs ConciliumDb.
+
+A declaration is rejected when the pair of types is not the one it converts, when a column is a LOB, a key, excluded, computed by the target or absent from the source.
 
 ## Applying changes
 
-`cdb-sync` reads each side on its own connection. The source is read in a read-only transaction that gives every table of the step one consistent snapshot (Oracle `SET TRANSACTION READ ONLY`, PostgreSQL `REPEATABLE READ READ ONLY`); the target is read the same way on a reader connection, and changes are written on a separate writer connection, so commits never close the cursors being read.
+`cdb-sync` reads each side on its own connection. The source is read in a read-only transaction that gives every table of the transfer one consistent snapshot (Oracle `SET TRANSACTION READ ONLY`, PostgreSQL `REPEATABLE READ READ ONLY`); the target is read the same way on a reader connection, and changes are written on a separate writer connection, so commits never close the cursors being read. Oracle cannot read a table in a read-only transaction right after its definition changed (`ORA-01466`), for example by the pre hook; the transaction is then started again, before any row is read, for a few seconds.
 
-- **Batches.** Inserts, updates and deletes are collected and sent as JDBC batches of 500 rows, and each batch is committed (InitiumDb DEC-022). No transaction spans a table, a step or the job; a large synchronization does not hold locks, Oracle undo or PostgreSQL's vacuum horizon until its end.
-- **Order.** Inserts and updates are applied in table order. Deletes are kept as row locators and run at the end of the step, in reverse table order, so children go before their parents. Constraints declared `DEFERRABLE INITIALLY DEFERRED` are checked at each commit.
-- **Concurrent changes.** ConciliumDb takes no locks. An `UPDATE` or `DELETE` addressed by locator that affects no row means the target changed after it was read; the table fails, naming it. A row another session changes after it was read but before ConciliumDb updates it is overwritten with the source's values. On a database that other applications write to, such as production, run synchronizations in a window without writes to the target tables.
-- **Long reads.** The source and target snapshots last as long as the step. On Oracle a very long step can fail with `ORA-01555` when undo is too small; split the job into more steps or narrow `where`.
-- **Failures.** A failure rolls back only the batch in progress and stops the run; earlier batches, tables and steps stay committed, and there is **no distributed transaction**. Re-running `cdb-sync` reads both sides again and applies only what still differs.
+- **Batches.** Inserts, updates and deletes are collected and sent as JDBC batches of 500 rows, and each batch is committed (InitiumDb DEC-022). No transaction spans a table, a transfer or the job; a large synchronization does not hold locks, Oracle undo or PostgreSQL's vacuum horizon until its end.
+- **Order.** Inserts and updates are applied in table order. Deletes are kept as row locators with their key values and run at the end of the transfer, in reverse table order, so children go before their parents. Constraints declared `DEFERRABLE INITIALLY DEFERRED` are checked at each commit.
+- **Concurrent changes.** ConciliumDb takes no locks. Every `UPDATE` and `DELETE` matches both the row locator and the key values read from the target (`IS NULL` for a null key value). A statement that affects no row means the target changed after it was read. It does not stop the run: it is written to standard error as soon as its batch reports it, naming the table and the position of the row in the target read (never its key), and the remaining rows, tables, hooks and transfers are processed; the run then exits with `1`, and running it again applies what still differs. The key check keeps a locator that was reused for a row with another key from changing that row. Writes by other sessions to rows outside the scope do not interfere, so no write-free window is needed when only ConciliumDb writes the rows inside the scope. When other sessions also write them, the run can fail, or overwrite or delete what they changed. SQL hooks that affect other sessions, such as disabling triggers or constraints, can require a window without writes.
+- **Long reads.** The source and target snapshots last as long as the transfer. On Oracle a very long transfer can fail with `ORA-01555` when undo is too small; split the job into more transfers or narrow `where`.
+- **Failures.** Any other failure rolls back only the batch in progress and stops the run; earlier batches, tables and transfers stay committed, and there is **no distributed transaction**. Re-running `cdb-sync` reads both sides again and applies only what still differs.
 
 **A failed or interrupted run leaves the target partly synchronized**, as in InitiumDb: only a successful run brings it to the source's state.
 
 ## SQL hooks
 
-Hooks are InitiumDb's, with the `cdb:` prefix: plain SQL statements ending in `;`, run on the target in autocommit, exactly as written, with no procedural blocks (InitiumDb DEC-007). They handle what ConciliumDb deliberately does not: disabling or re-enabling triggers, cleaning rows outside the scope, resynchronizing sequences and identities.
+Hooks are InitiumDb's, with the `cdb:` prefix: plain SQL statements ending in `;` (a `;` inside a literal, identifier or comment of the target's dialect, such as PostgreSQL `E'...'` or Oracle `q'[...]'`, does not end one; a PostgreSQL dollar-quoted body holding `;` is refused), run on the target in autocommit, exactly as written, with no procedural blocks (InitiumDb DEC-007). They handle what ConciliumDb deliberately does not: disabling or re-enabling triggers, cleaning rows outside the scope, resynchronizing sequences and identities.
 
-- **Conditional statements**: `-- cdb:run-if <query>` and `-- cdb:skip-if <query>` before a statement run it only if the query returns a row (or none). A `-- cdb:` comment that is not a valid directive fails the step before its pre hook runs (InitiumDb DEC-010).
-- **Hook variables**: `-- cdb:set <query>` reads one row and stores its columns as variables of the step, used as bind variables (`:name`), typed SQL literals (`${name}`) or identifiers (`$${name}`), with InitiumDb's rules for names, quoting and supported literal types (InitiumDb DEC-020). Variable values are never printed.
+- **Conditional statements**: `-- cdb:run-if <query>` and `-- cdb:skip-if <query>` before a statement run it only if the query returns a row (or none). A `-- cdb:` comment that is not a valid directive fails the transfer before its pre hook runs (InitiumDb DEC-010).
+- **Hook variables**: `-- cdb:set <query>` reads one row and stores its columns as variables of the transfer, used as bind variables (`:name`), typed SQL literals (`${name}`) or identifiers (`$${name}`), with InitiumDb's rules for names, quoting and supported literal types (InitiumDb DEC-020). Variable values are never printed, and neither are the names a `cdb:set` query returns, since an alias can be built from a value: the log reports how many variables were set.
 
 ```sql
 -- cdb:set SELECT max(customer_id) AS max_id FROM crm.customer
 SELECT setval('crm.customer_customer_id_seq', ${max_id});
 ```
+
+A hook failure names the hook and the position of the statement; neither the SQL nor variable values are printed.
 
 Hooks must be idempotent or guarded, since re-running the command is the recovery strategy.
 
@@ -337,8 +416,9 @@ databases:
 
 - **Names.** Aliases and credential names are upper case: letters `A-Z`, digits and `_`, starting with a letter. Lookups are exact.
 - **`credential`** is optional and defaults to the alias.
-- **`protected`** is optional, at the top of the environment file (see below).
-- **Environment variables.** `CDB_<ALIAS>_ENGINE`, `CDB_<ALIAS>_URL` and `CDB_<ALIAS>_USER` override the file, and the password comes from `CDB_CREDENTIAL_<NAME>`. When the source environment differs from the target environment and both define the same alias, the variables apply to the target; the source uses `CDB_SOURCE_<ALIAS>_ENGINE`, `CDB_SOURCE_<ALIAS>_URL`, `CDB_SOURCE_<ALIAS>_USER` and `CDB_SOURCE_CREDENTIAL_<NAME>`.
+- **`protected`** is optional, at the top of the environment file (see below). When present it must be `true` or `false`: `protected:` without a value, or `protected: null`, fails instead of reading as unprotected.
+- **Environment variables.** `CDB_<ALIAS>_ENGINE`, `CDB_<ALIAS>_URL` and `CDB_<ALIAS>_USER` override the file, and the password comes from `CDB_CREDENTIAL_<NAME>`. When `--source-environment` names another environment, these variables apply to the target only, and every source alias reads `CDB_SOURCE_<ALIAS>_ENGINE`, `CDB_SOURCE_<ALIAS>_URL`, `CDB_SOURCE_<ALIAS>_USER` and `CDB_SOURCE_CREDENTIAL_<NAME>` instead, so one shell can hold both environments without ambiguity. When source and target are the same environment, every alias uses the `CDB_` variables.
+- **`databases`** may be omitted, for an environment file that only declares `protected: true` and takes every database from variables.
 
 ### Protected environments
 
@@ -352,7 +432,35 @@ protected: true
 
 - `cdb-sync` refuses to run, before reading any row, when a target alias resolves in a protected environment and `--confirm` does not name that environment exactly (`--confirm prod`). The confirmation names the environment, not a yes/no answer, so a command copied from another environment does not pass.
 - `cdb-diff` never needs it, since it writes nothing; reading a protected environment as a source needs no confirmation either.
-- When every database of an environment comes from environment variables and there is no file, `CDB_PROTECTED=true` plays the same role.
+- `CDB_PROTECTED=true` protects the target environment as well, which covers an environment whose databases all come from environment variables and that has no file. The variable can only add protection: `CDB_PROTECTED=false` does not lift `protected: true` from a file, and any value other than `true` or `false`, an empty one included, fails.
+- `limits:` next to `protected: true` sets the default [limits](#limits) of every table of the environment, with the same syntax; each kind a table does not declare takes the default, and a table's own value wins, `unlimited` included. `limits` without `protected: true` fails. The defaults are those of the target environment.
+- **Automatic protection by database.** A target database is protected unless it proves otherwise: before writing, `cdb-sync` looks for a table `CDB_UNPROTECTED` in the schema of the user it connects as, with exactly one row whose `ENVIRONMENT` column holds the name given in `--environment`. Without it (or if the user cannot see or read it, if it holds several rows, or if it names another environment), the database is treated as protected: `--confirm <environment>` is required and the default limits below apply, even if the environment file does not say `protected: true`. With the marker, the configuration decides: `protected: true` or `CDB_PROTECTED` still protect, and the marker never removes them. The environment name inside the marker keeps a clone of another environment's database protected. ConciliumDb never creates or changes the marker: a DBA releases a database on purpose, for example:
+
+  ```sql
+  CREATE TABLE CDB_UNPROTECTED (ENVIRONMENT VARCHAR(100) NOT NULL);
+  INSERT INTO CDB_UNPROTECTED VALUES ('qa');
+  COMMIT;
+  ```
+
+  The check runs for every transfer before anything is written; `cdb-diff` does not need the marker.
+
+  **PostgreSQL.** The marker is read from the schema named after the connected user, not from `public` and not through `search_path`. For a user `app`:
+
+  ```sql
+  CREATE SCHEMA IF NOT EXISTS app AUTHORIZATION app;
+  CREATE TABLE app.CDB_UNPROTECTED (ENVIRONMENT VARCHAR(100) NOT NULL);
+  INSERT INTO app.CDB_UNPROTECTED VALUES ('qa');
+  GRANT SELECT ON app.CDB_UNPROTECTED TO app;
+  ```
+
+  Creating that schema can change where unqualified names resolve: under the default `search_path` (`"$user", public`) the new schema comes first, so a job that declares no `schema` would no longer find tables that live in `public`. If the user had no schema of its own, keep the previous resolution in the same operation, for example:
+
+  ```sql
+  ALTER ROLE app SET search_path TO public;
+  ```
+
+  This applies to sessions opened afterwards, and also affects other applications that connect as that user. Declaring `schema` in the tables file fixes the table lookup alone; unqualified names in hooks still follow `search_path`.
+- **A protected environment or database always limits the changes**, even without `limits:` (also one protected only by `CDB_PROTECTED`, or by a missing marker): each kind that neither the table nor the environment declares is limited to 10% for deletes and 50% for inserts and updates. A first load into an empty target, or a table that legitimately changes more, needs `unlimited` for that kind, in the table or in the environment's `limits`. An environment that is not protected has no limit unless a table declares one.
 - The recommended practice for protected targets is to run `cdb-diff` first and review its counts, then `cdb-sync` with `--confirm`, and to use an account that holds only the privileges of the job (`DELETE` only on tables with `delete: true`).
 
 ## Connections and secrets
@@ -361,7 +469,7 @@ Secrets are never stored in the job files and never appear in logs. The built-in
 
 ### Initialization
 
-`cdb-init` is **cumulative and never overwrites**, like `idb-init`. `--pair` is repeatable (at least one) and takes `SOURCE:TARGET`, or `ENGINE:SOURCE:ENGINE:TARGET` to set the engines of new environment entries (`oracle` or `postgresql`, default `oracle`). For each pair it ensures a step in `job.yml`, a `<SOURCE>.<TARGET>.tables.yml` template and empty hooks in the job directory, entries for the aliases in the source and target environment files, and empty secrets. Existing entries and files are never modified; YAML is rewritten with a YAML library, so comments of a rewritten file are not kept.
+`cdb-init` is **cumulative and never overwrites**, like `idb-init`. `--pair` is repeatable (at least one) and takes `SOURCE:TARGET`, or `ENGINE:SOURCE:ENGINE:TARGET` to set the engines of new environment entries (`oracle` or `postgresql`, default `oracle`). For each pair it ensures a transfer in `job.yml`, a `<SOURCE>.<TARGET>.tables.yml` template and empty hooks in the job directory, entries for the aliases in the source and target environment files, and empty secrets. Aliases are upper-cased and engines lower-cased. Source aliases go to the `--source-environment` file (default: `--environment`) and target aliases to the `--environment` file; the secrets file of each environment gets an empty entry per alias. When pairs give one alias of one environment its engine more than once, a given engine wins over an omitted one and two different engines fail. Nothing is written when any file cannot be read or extended or when two files would land on the same path (the job directory used as `--config-dir` with an environment named `job`), and the master key is created only after the files were written. Existing entries and files are never modified; YAML is rewritten with a YAML library, so comments of a rewritten file are not kept.
 
 ### Local secrets
 
@@ -379,31 +487,27 @@ Each engine is a profile behind the engine contract: key order (`ORDER BY` expre
 
 ## Errors, repeatability and observability
 
-- Commands execute sequentially and stop on failure.
+- Commands execute sequentially and stop on failure, except for an update or delete that affects no row, which makes `cdb-sync` fail at its end (see [Applying changes](#applying-changes)).
 - Successful execution returns exit code `0`; any failure returns `1`. `cdb-diff` returns `2` when it completes and finds differences.
-- Logs identify the job, environments, step (with its position), table and error cause, without revealing credentials, JDBC URLs or row values.
-- Re-running `cdb-sync` starts from the first step and converges: rows already synchronized are compared and left alone.
+- Logs identify the job, environments, transfer (with its position), table and error cause, without revealing credentials, JDBC URLs or row values. Database drivers quote row values in their messages, so a database error is reported as its kind, the constraint or column it names, and its codes. PostgreSQL's messages are never shown: an error of the statement itself is named by its code (syntax error, undefined column, undefined table, insufficient privilege and so on), and the server log holds the full message.
+- Re-running `cdb-sync` starts from the first transfer and converges: rows already synchronized are compared and left alone.
 
 ## What ConciliumDb does not do
 
 - **No schema management.** It does not create, alter or compare tables, indexes, constraints or other objects.
-- **No value transformation, masking or anonymization.** Values are copied with the same meaning; only [exact type conversions](#type-conversions) are applied.
+- **No value transformation, masking or anonymization.** Values are copied with the same meaning; only [exact type conversions](#type-conversions), automatic or [declared](#declared-conversions), are applied.
 - **No locking.** Concurrent writers to the target tables are not coordinated.
 - **No continuous replication, change capture or two-way synchronization.**
 - **No automatic dependency discovery.** The job author orders the tables; constraints enforce integrity.
 - **No parallelism or resume support.**
 - **No distributed transactions.** Changes may be partially committed on failure.
 
-## Open questions
+## Planned and deferred
 
-The following items should be settled before considering this README an implementation contract:
+Decided against for now, to be revisited with a real case:
 
-1. Whether `cdb-diff` should write an optional report file with the keys and column names of each difference (never values), given that keys may be personal data.
-2. Whether text keys in databases whose binary order is not code point order should be supported through an external sort spilled to disk.
-3. Whether very large tables across a network need a checksum mode (hashing key ranges on each side and merging only the ranges that differ).
-4. Whether conversions that need information the columns do not carry should be declared per column in the tables file: a time zone between timestamps with and without one, a value map for booleans stored as text (`'Y'`/`'N'`), an encoding between binary and text.
-5. Whether protected targets need more guard rails, such as a maximum number of deletes per table.
-6. Whether ConciliumDb and InitiumDb should share a library for secrets, configuration names, hooks and engine profiles.
+- **External sort** for text keys in databases whose binary order is not code point order. Such tables fail validation (DEC-025).
+- **Checksum mode** for very large tables across a network (DEC-026).
 
 ## Security
 

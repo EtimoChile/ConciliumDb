@@ -27,10 +27,9 @@ mvn test
 mvn verify
 ```
 
-The compiler runs with `-Xlint:all -Werror`. Once the distribution exists
-(PEND-005), `mvn verify` also builds the folder distribution and the `.zip` /
-`.tar.gz` archives under `target/` and runs `DistributionIT` against the
-generated launchers.
+The compiler runs with `-Xlint:all -Werror`. `mvn verify` also builds the folder
+distribution and the `.zip` / `.tar.gz` archives under `target/` and runs
+`DistributionIT` against the generated launchers.
 
 Run all hooks without committing:
 
@@ -39,13 +38,16 @@ pre-commit run --all-files
 ```
 
 Pull requests and pushes to `development` or `main` run `spotless:check` and
-`mvn verify` in GitHub Actions (`quality`). The container jobs are added with
-the first integration tests (PEND-005).
+`mvn verify` in GitHub Actions (`quality`), which publishes a coverage summary
+and the distribution archives. Pull requests (and manual runs) also run the
+container tests: `postgresql-integration`, `oracle-integration` and
+`cross-engine-integration`.
 
 ## Coverage
 
-`mvn verify` writes the JaCoCo report to `target/site/jacoco/` once there are
-tests.
+`mvn verify` writes the JaCoCo report of the unit tests to `target/site/jacoco/`.
+In CI each container job adds its tests to the unit coverage and uploads the
+combined report.
 
 ## Managing dependencies
 
@@ -74,7 +76,7 @@ variables) and SQL literals follow InitiumDb's specification and are ported
 from its code base, renaming the prefixes (`idb` → `cdb`, `IDB_` → `CDB_`).
 The key order (`db/KeyOrder` in InitiumDb, DEC-027 there) is the starting point
 of the merge comparator. Fixes found in either project should be considered for
-the other; extracting a shared library is an open question (PEND-007).
+the other by hand: the projects do not share a library (DEC-023).
 
 ## Credential providers
 
@@ -89,7 +91,9 @@ public interface CredentialProvider {
 ```
 
 The built-in `DefaultCredentialProvider` reads the `CDB_CREDENTIAL_<NAME>`
-environment variable and falls back to the encrypted local secrets file. A
+environment variable (`CDB_SOURCE_CREDENTIAL_<NAME>` for the source of another
+environment; the prefix is a constructor argument) and falls back to the
+encrypted local secrets file. A
 provider for another source (a corporate vault, the secret store of a CI/CD
 platform) implements the same interface. It must:
 
@@ -105,7 +109,7 @@ platform) implements the same interface. It must:
 - `main` holds releases only and is protected: changes arrive through a pull
   request from a `release/X.Y.Z` branch, merged with a merge commit.
 - Releases are tagged `vX.Y.Z` on `main`; the tag triggers the release workflow
-  (added with the distribution, PEND-005).
+  (`.github/workflows/release.yml`).
 
 On the `development` branch the version is `X.Y.Z-SNAPSHOT` (a build in
 progress); a release has no suffix. The release procedure is InitiumDb's:
