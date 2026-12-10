@@ -6,7 +6,7 @@ ConciliumDb reads a selected scope of rows from a source table and from a target
 
 ConciliumDb may synchronize **any environment, production included**. Environments marked as protected need an explicit confirmation on every run (see [Protected environments](#protected-environments)). It does not create tables, schemas or other objects, does not change what values mean, and does not replicate changes continuously.
 
-> **Project status:** 0.x, in development: the four commands are implemented, but there is no release or distribution yet. This README is the contract; behavior and configuration may change before the first release (see [`CHANGELOG.md`](CHANGELOG.md)). ConciliumDb is a sibling of [InitiumDb](https://github.com/EtimoChile/InitiumDb) and reuses its design criteria, configuration model, secrets handling and SQL hooks.
+> **Project status:** 0.x, in development: the four commands are implemented, but there is no release yet. This README is the contract; behavior and configuration may change before the first release (see [`CHANGELOG.md`](CHANGELOG.md)). ConciliumDb is a sibling of [InitiumDb](https://github.com/EtimoChile/InitiumDb) and reuses its design criteria, configuration model, secrets handling and SQL hooks.
 
 ## Overview
 

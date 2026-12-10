@@ -10,3 +10,4 @@
 - `cdb-diff --report <path>` writes a CSV file with the table, the kind of difference, the key of the row and the names of the differing columns, and no other values.
 - Columns may declare a conversion in the tables file (`conversions`): a `timeZone` between timestamps with and without one, a `boolean` value map between a boolean and text, or an `encoding` (`hex`, `base64`, `utf-8`) between binary and text.
 - `cdb-sync` reports an update or delete that affects no row when it happens, goes on, and exits `1` at the end.
+- The commands are distributed as a folder with launchers (`.zip` and `.tar.gz`); JDBC drivers are not included.
