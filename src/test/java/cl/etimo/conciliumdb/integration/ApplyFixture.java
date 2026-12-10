@@ -41,7 +41,7 @@ public final class ApplyFixture {
       throw new UncheckedIOException(e);
     }
     this.env =
-        Map.of("CDB_CREDENTIAL_SRC", source.password(), "CDB_CREDENTIAL_TGT", target.password());
+        Map.of("CDB_IT_SRC_PASSWORD", source.password(), "CDB_IT_TGT_PASSWORD", target.password());
     release(target);
     write(job.resolve("job.yml"), "version: 1\ntransfers:\n  - source: SRC\n    target: TGT\n");
     write(

@@ -71,58 +71,63 @@ The Oracle image is large and slow to start; allow several minutes.
 
 ## Code shared with InitiumDb
 
-Secrets, credential providers, configuration names, SQL hooks (directives and
+Secrets, password providers, configuration names, SQL hooks (directives and
 variables) and SQL literals follow InitiumDb's specification and are ported
 from its code base, renaming the prefixes (`idb` → `cdb`, `IDB_` → `CDB_`).
+How passwords and environment variables are named differs (DEC-036).
 The key order (`db/KeyOrder` in InitiumDb, DEC-027 there) is the starting point
 of the merge comparator. Fixes found in either project should be considered for
 the other by hand: the projects do not share a library (DEC-023).
 
-## Credential providers
+## Password providers
 
 `cdb-diff` and `cdb-sync` obtain each database password from a
-`CredentialProvider` (`cl.etimo.conciliumdb.core`), looked up by the
-`credential` name of the environment configuration:
+`PasswordProvider` (`cl.etimo.conciliumdb.core`), asked for one alias of one
+environment:
 
 ```java
-public interface CredentialProvider {
-  String password(String credential);
+public interface PasswordProvider {
+  String password(String environment, String alias, String username);
 }
 ```
 
-The built-in `DefaultCredentialProvider` reads the `CDB_CREDENTIAL_<NAME>`
-environment variable (`CDB_SOURCE_CREDENTIAL_<NAME>` for the source of another
-environment; the prefix is a constructor argument) and falls back to the
-encrypted local secrets file. A
-provider for another source (a corporate vault, the secret store of a CI/CD
-platform) implements the same interface. It must:
+The built-in `DefaultPasswordProvider` reads the `CDB_<ENV>_<ALIAS>_PASSWORD`
+environment variable and falls back to the entry of the alias in the encrypted
+local secrets file of the environment. A provider for another source (a
+corporate vault, the secret store of a scheduler) implements the same
+interface; where its secrets are filed by account or by path rather than by
+alias, mapping the arguments to them is its job. It must:
 
 - never log, print or include the password in an exception message;
-- fail with a `ConciliumDbException` that names the credential and the source,
-  so the command reports it and exits with code `1`;
+- fail with a `ConciliumDbException` that names the environment, the alias and
+  the source, so the command reports it and exits with code `1`;
 - not cache passwords beyond the run of a command.
 
 ## Branches and releases
 
 - `development` is the integration branch; work branches start from it and
   pull requests target it.
-- `main` holds releases only and is protected: changes arrive through a pull
-  request from a `release/X.Y.Z` branch, merged with a merge commit.
+- `main` holds releases only and is protected. Every change follows the same
+  path, release commits included: work branch, then `development`, then `main`.
 - Releases are tagged `vX.Y.Z` on `main`; the tag triggers the release workflow
   (`.github/workflows/release.yml`).
 
 On the `development` branch the version is `X.Y.Z-SNAPSHOT` (a build in
-progress); a release has no suffix. The release procedure is InitiumDb's:
+progress); a release has no suffix. To release:
 
-1. Rename the `Unreleased` heading of `CHANGELOG.md` to the version being
-   released and the release date, and commit it on `development`.
-2. On a branch `release/X.Y.Z` cut from `development`, set the version and
-   commit it: `mvn versions:set -DnewVersion=X.Y.Z -DgenerateBackupPoms=false`,
-   then `git commit -am "Release X.Y.Z"`. Push the branch and merge it into
-   `main` with a pull request, using a merge commit (not squash).
-3. After the merge, tag the merge commit on `main` and push the tag:
+1. On a branch `release/X.Y.Z` cut from `development`, rename the `Unreleased`
+   heading of `CHANGELOG.md` to the version being released and the release date,
+   set the version
+   (`mvn versions:set -DnewVersion=X.Y.Z -DgenerateBackupPoms=false`) and commit
+   (`git commit -am "Release X.Y.Z"`). Merge it into `development` with a pull
+   request.
+2. Open a pull request from `development` into `main` and merge it with a merge
+   commit (not squash). Merge nothing else into `development` in between: it
+   would become part of the release.
+3. Tag the merge commit on `main` and push the tag:
    `git tag vX.Y.Z && git push origin vX.Y.Z`.
 4. The release workflow checks that the tag equals the pom version, runs
    `mvn clean verify` and publishes the GitHub release with the archives and
    `SHA256SUMS`.
-5. Back on `development`, merge `main` and move to the next snapshot.
+5. On a branch cut from `development`, merge `main`, move to the next snapshot
+   and merge it into `development` with a pull request.

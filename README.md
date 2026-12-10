@@ -2,11 +2,11 @@
 
 **Compare and synchronize tables between relational databases, across engines, with one ordered pass over both sides.**
 
-ConciliumDb reads a selected scope of rows from a source table and from a target table, both ordered by the same key, and merges the two streams as Java's merge algorithm does: each step compares the current key of each side and moves forward on one or both. A key present only in the source becomes an `INSERT`, a key present on both sides with different values an `UPDATE`, and a key present only in the target a `DELETE`, when deletes are enabled. `cdb-diff` reports those differences without writing anything; `cdb-sync` applies them. The source and the target may be different engines (Oracle and PostgreSQL to start with), and a column may have a different data type on each side.
+A job lists the tables to synchronize, and ConciliumDb processes them one after another. For each one it reads a selected scope of rows from the source table and from its target table, both ordered by the same key, and merges the two streams as Java's merge algorithm does: each step compares the current key of each side and moves forward on one or both. A key present only in the source becomes an `INSERT`, a key present on both sides with different values an `UPDATE`, and a key present only in the target a `DELETE`, when deletes are enabled. `cdb-diff` reports those differences without writing anything; `cdb-sync` applies them. The source and the target may be different engines (Oracle and PostgreSQL to start with), and a column outside the key may have a different data type on each side.
 
 ConciliumDb may synchronize **any environment, production included**. Environments marked as protected need an explicit confirmation on every run (see [Protected environments](#protected-environments)). It does not create tables, schemas or other objects, does not change what values mean, and does not replicate changes continuously.
 
-> **Project status:** 0.x: the four commands are implemented and published as releases. This README is the contract; behavior and configuration may change between 0.x releases (see [`CHANGELOG.md`](CHANGELOG.md)). ConciliumDb is a sibling of [InitiumDb](https://github.com/EtimoChile/InitiumDb) and reuses its design criteria, configuration model, secrets handling and SQL hooks.
+> **Project status:** 0.x, available for download from the [latest release](https://github.com/EtimoChile/ConciliumDb/releases/latest). This README is the contract; behavior and configuration may change between 0.x releases (see [`CHANGELOG.md`](CHANGELOG.md)). ConciliumDb is a sibling of [InitiumDb](https://github.com/EtimoChile/InitiumDb) and reuses its design criteria, configuration model, secrets handling and SQL hooks.
 
 ## Overview
 
@@ -14,11 +14,11 @@ ConciliumDb may synchronize **any environment, production included**. Environmen
 - **Diff before you sync.** `cdb-diff` runs the same merge as `cdb-sync` and reports what would change, table by table, without writing.
 - **Across engines.** Keys are ordered in a binary order that every supported engine can produce and that a Java comparator reproduces, so an Oracle stream and a PostgreSQL stream can be merged with each other.
 - **Values are compared as the target would store them.** A source value is converted to what the target column would hold before it is compared, so engine differences (Oracle's `''` as `NULL`, `CHAR` padding, `1` and `1.00`) do not show up as false differences.
-- **Columns may change type.** A column stored as `NUMBER(1)` on one side and `boolean` on the other, or as a number in one and text in the other, is converted automatically into the target's standard form, as long as the conversion keeps the value.
+- **Columns may change type, keys excepted.** A column stored as `NUMBER(1)` on one side and `boolean` on the other, or as a number in one and text in the other, is converted automatically into the target's standard form, as long as the conversion keeps the value. [Key columns](#key-order) are never converted, so that both sides sort the same way.
 - **Nothing changes silently.** Where the target would round, truncate or replace a value, or a conversion would lose information, ConciliumDb fails instead of writing it.
 - **Only what differs is written.** Equal rows are left untouched; a second run on a synchronized target writes nothing.
 - **Logical and physical configuration are separate.** A job references logical database aliases; environment configuration maps them to JDBC connections.
-- **Credentials stay outside the job.** Secrets are resolved at runtime, for local executions and CI/CD alike, exactly as in InitiumDb.
+- **Passwords stay outside the job.** They are resolved at runtime, for manual and scheduled runs alike.
 - **Fail simply.** On error, report the failure and return exit code `1`. There is no checkpoint or resume; re-running the command converges.
 
 ## How the merge works
@@ -45,7 +45,7 @@ while s or t:
 ```
 
 - **Scope.** Both sides are read with `SELECT <columns> FROM <table> [WHERE <where>] ORDER BY <key>`. The scope decides what a delete can reach: with `delete: true`, a target row inside the scope that the source does not have is deleted; rows outside the scope are never read and never touched.
-- **Duplicate keys.** When the key is not unique (a declared `key` on a table without a primary key), rows with the same key form a group on each side. Rows identical on both sides are matched first and left alone; the remaining pairs become updates, extra source rows inserts and extra target rows deletes (with `delete: true`). This is the multiset merge of InitiumDb's DEC-027.
+- **Duplicate keys.** When the key is not unique (a declared `key` on a table without a primary key), rows with the same key form a group on each side. Rows identical on both sides are matched first and left alone; the remaining pairs become updates, extra source rows inserts and extra target rows deletes (with `delete: true`).
 - **Row locator.** The target is read with its row locator (`ROWID` on Oracle, `ctid` on PostgreSQL), and every `UPDATE` and `DELETE` addresses the row by that locator and also checks the key values read with it. Tables without a primary key can therefore be synchronized when a `key` is declared.
 - **Order check.** Both streams are checked to be strictly ordered under the comparator while they are read (non-decreasing for a declared non-unique key). An inversion means the database did not sort the way the comparator expects; the table fails naming the side, so a wrong order can never become wrong deletes.
 
@@ -63,7 +63,7 @@ while s or t:
 
 ## Installation
 
-Releases are published on the project's GitHub page, under **Releases**, with the same layout as InitiumDb:
+Download the [latest release](https://github.com/EtimoChile/ConciliumDb/releases/latest). It unpacks to this layout:
 
 ```text
 conciliumdb/
@@ -93,7 +93,7 @@ Every command accepts `--help` (or `-h`) and `--version`; both write to standard
 ### `cdb-diff`
 
 1. Read the job definition and the environment configurations.
-2. Resolve each source and target alias and its credentials.
+2. Resolve the connection of each source and target alias, password included.
 3. Validate every table of the transfer (below) before reading any row.
 4. Merge each table in its declared order and count the differences.
 5. Exit successfully only if every table was compared.
@@ -105,7 +105,7 @@ CUSTOMER: 12000 source, 11998 target: 3 to insert, 5 to update, 1 to delete, 119
 Transfer CRM (dev) -> CRM (qa) 1 of 2: 2 table(s), 9 difference(s) in 2.31 s
 ```
 
-`cdb-diff` exits with `0` when every table is in sync, `2` when it finds at least one difference, and `1` on any failure, so a pipeline can use it as a check (`cdb-diff ... || [ $? -eq 2 ]` tolerates differences, plain `cdb-diff ...` requires none). It prints counts only, never values or keys.
+`cdb-diff` exits with `0` when every table is in sync, `2` when it finds at least one difference, and `1` on any failure, so a scheduler or a script can use it as a check (`cdb-diff ... || [ $? -eq 2 ]` tolerates differences, plain `cdb-diff ...` requires none). It prints counts only, never values or keys.
 
 #### Difference report
 
@@ -128,7 +128,7 @@ The file is written only when `--report` is given, and only to that path: `cdb-d
 ### `cdb-sync`
 
 1. Read the job definition and the environment configurations.
-2. Resolve each source and target alias and its credentials.
+2. Resolve the connection of each source and target alias, password included.
 3. Process the job's transfers sequentially. For each transfer: validate every table, run the optional hook `<SOURCE>.<TARGET>.pre.sql` on the target, merge and apply each table in declared order, run deferred deletes, then run the optional hook `<SOURCE>.<TARGET>.post.sql` on the target.
 4. Exit successfully only if every transfer completes and every update and delete changed its row (see [Applying changes](#applying-changes)).
 
@@ -153,7 +153,7 @@ Target columns that the source does not have are left untouched by updates and t
 
 ## Job configuration
 
-A job is a directory: `--job` names it and its name is the job name. It holds a `job.yml` and, for each transfer, files whose names are fixed by convention (InitiumDb DEC-009).
+A job is a directory: `--job` names it and its name is the job name. It holds a `job.yml` and, for each transfer, files whose names are fixed by convention.
 
 ```text
 jobs/
@@ -237,7 +237,7 @@ Per table:
 
 An unknown field fails the file, so that a misspelled option is never silently ignored.
 
-`where` and `targetWhere` must select the same logical scope. ConciliumDb cannot check that: a narrower target scope hides target rows from deletes, and a wider one makes them deletable. Free `SELECT` statements are not accepted, for the reasons of InitiumDb's DEC-027: the row locator and the key order cannot be added reliably to an arbitrary query. To synchronize the result of a join or an expression, read it from a view on the source.
+`where` and `targetWhere` must select the same logical scope. ConciliumDb cannot check that: a narrower target scope hides target rows from deletes, and a wider one makes them deletable. Free `SELECT` statements are not accepted: the row locator and the key order cannot be added reliably to an arbitrary query. To synchronize the result of a join or an expression, read it from a view on the source.
 
 `hint` and `targetHint` are sent as written inside a `/*+ ... */` comment on the read of their side; the engine decides where the comment goes: right after `SELECT` on Oracle, and before the statement on PostgreSQL, where it takes effect only if the [pg_hint_plan](https://github.com/ossc-db/pg_hint_plan) extension is loaded (otherwise it is an ordinary comment). They apply only to the reads, never to the inserts, updates and deletes on the target. `targetHint` does not default to `hint`, because a hint is specific to one engine and one database's plan. A hint that contains `/*` or `*/` fails validation. ConciliumDb does not check a hint's meaning: Oracle silently ignores an invalid hint and pg_hint_plan only reports it as a message, so look at the plan to confirm it is used. A hint changes how rows are read, never which rows: the scope is `where`/`targetWhere` and the order is the key order, which every stream is checked against.
 
@@ -265,13 +265,13 @@ A protected environment can declare default limits, see [Protected environments]
 
 ### Names across engines
 
-Fields that name objects (`schema`, `name`, `targetName`, keys of `columns` and `conversions`, `key`, `exclude`) are written **exactly as in the data dictionary**, with the same case, and are double-quoted in the generated SQL (InitiumDb DEC-005). `where`, `targetWhere`, `hint`, `targetHint` and hooks are SQL sent unchanged, so the engine's own case and quoting rules apply.
+Fields that name objects (`schema`, `name`, `targetName`, keys of `columns` and `conversions`, `key`, `exclude`) are written **exactly as in the data dictionary**, with the same case, and are double-quoted in the generated SQL. `where`, `targetWhere`, `hint`, `targetHint` and hooks are SQL sent unchanged, so the engine's own case and quoting rules apply.
 
 Because Oracle stores unquoted names in upper case and PostgreSQL in lower case, `target.nameCase` maps source names to target names when no explicit name is given: `exact` (default), `lower` or `upper`. It applies to the target table name and to every target column name; `targetName` and `columns` override it. A mapping that makes two source columns land on the same target column fails validation.
 
 ## Key order
 
-The merge needs both streams in the same order, and it needs to know that order in Java. ConciliumDb therefore never relies on the database's linguistic collation. It defines one canonical order per key type, and each engine supplies the `ORDER BY` expression that produces it (InitiumDb DEC-027):
+The merge needs both streams in the same order, and it needs to know that order in Java. ConciliumDb therefore never relies on the database's linguistic collation. It defines one canonical order per key type, and each engine supplies the `ORDER BY` expression that produces it:
 
 | Key type | Canonical order | Oracle `ORDER BY` | PostgreSQL `ORDER BY` |
 | --- | --- | --- | --- |
@@ -295,11 +295,10 @@ Each column pair is compared in a canonical value model, after converting the so
 - **Text** compares by code points. Trailing blanks of `CHAR` columns are not significant, but an all-blank value is not an empty one. A value longer than a PostgreSQL `varchar(n)` fails, as PostgreSQL would silently drop its excess trailing blanks. On an Oracle target, `''` (and an empty `RAW`) is `NULL`; an empty `CLOB`, `NCLOB` or `BLOB` stays an empty LOB, distinct from `NULL`. Text that the target's character set cannot represent fails the table (it would be stored as a replacement character): on Oracle, a Unicode character set (`AL32UTF8`, `UTF8`, `AL16UTF16`) holds every character and the known single-byte sets (`WE8MSWIN1252`, `WE8ISO8859P1` and the like) are checked value by value, while a text column in any other character set fails validation; PostgreSQL rejects such a character on its own.
 - **Exact numbers** compare by value, so `1` and `1.00` are equal. A value with more digits than the target's precision or scale fails the table (the target would round it); an Oracle `NUMBER` without precision keeps 38 significant digits. Zero fits every exact column. A PostgreSQL `numeric` `NaN` or infinity, which no Oracle `NUMBER` and no exact number holds, fails the table when read.
 - **Binary floating point** compares bit for bit, with every `NaN` equal to `NaN`. A float copied to an exact column is converted through its shortest decimal form and must fit as above.
-- **Dates and timestamps without time zone** compare as local date-times, never through the JVM's time zone (InitiumDb DEC-015). A time of day or a fraction of a second that the target type cannot hold (Oracle `DATE` has no fraction, PostgreSQL `date` no time) fails the table unless it is zero.
+- **Dates and timestamps without time zone** compare as local date-times, never through the JVM's time zone. A time of day or a fraction of a second that the target type cannot hold (Oracle `DATE` has no fraction, PostgreSQL `date` no time) fails the table unless it is zero.
 - **Timestamps with time zone** compare as instants.
 - **Binary values** compare byte for byte.
-- **LOBs** (Oracle `CLOB`, `NCLOB`, `BLOB`) are compared by streaming both values chunk by chunk, in bounded memory. PostgreSQL `text` and `bytea` are ordinary columns, read whole. Within one engine they may instead be compared in SQL, as in InitiumDb's DEC-027, so that unchanged LOBs never travel.
-- **`NULL`** equals only `NULL`.
+- **LOBs** (Oracle `CLOB`, `NCLOB`, `BLOB`) are compared by streaming both values chunk by chunk, in bounded memory. PostgreSQL `text` and `bytea` are ordinary columns, read whole.- **`NULL`** equals only `NULL`.
 
 When the two columns have different types, the source value is first [converted](#type-conversions) to the target's type. When one of the two is text, the comparison then happens in the other side's family, as Oracle compares a `NUMBER` with a `VARCHAR2`: a target text `'1.20'` already holds a source number `1.2`, and is left as it is; a target text that is not a value of that family (`'abc'` against a number) is a difference.
 
@@ -340,7 +339,7 @@ A text written into a text column is the source value in the target's standard f
 
 Not converted automatically, because they need information the columns do not carry, and failing validation: a timestamp with time zone and one without (which zone?), text that encodes a boolean (`'Y'`/`'N'`, `'S'`/`'N'`, `'T'`/`'F'`), binary and text (which encoding?), and LOBs and their non-LOB counterparts of another family. All but the LOBs can be [declared per column](#declared-conversions).
 
-Engine-specific types (PostgreSQL `json`, `jsonb`, arrays, enums, `interval`, `inet`; Oracle `INTERVAL`, object types, `XMLTYPE`) are synchronized only between two databases of the same engine, in the engine's own text form, as InitiumDb does (InitiumDb DEC-018).
+Engine-specific types (PostgreSQL `json`, `jsonb`, arrays, enums, `interval`, `inet`; Oracle `INTERVAL`, object types, `XMLTYPE`) are synchronized only between two databases of the same engine, in the engine's own text form.
 
 Identity columns keep the source's values: `GENERATED BY DEFAULT` on both engines, and on PostgreSQL also `GENERATED ALWAYS`, inserted with `OVERRIDING SYSTEM VALUE` and left out of updates (a matched row whose value differs there fails the table, since no update can change it). An Oracle `GENERATED ALWAYS` identity cannot be written: such a target column fails validation unless it is excluded. Writing keys does not advance a target identity or sequence; resynchronize it in the post hook (see [Hook variables](#sql-hooks)).
 
@@ -371,20 +370,25 @@ A declaration is rejected when the pair of types is not the one it converts, whe
 
 `cdb-sync` reads each side on its own connection. The source is read in a read-only transaction that gives every table of the transfer one consistent snapshot (Oracle `SET TRANSACTION READ ONLY`, PostgreSQL `REPEATABLE READ READ ONLY`); the target is read the same way on a reader connection, and changes are written on a separate writer connection, so commits never close the cursors being read. Oracle cannot read a table in a read-only transaction right after its definition changed (`ORA-01466`), for example by the pre hook; the transaction is then started again, before any row is read, for a few seconds.
 
-- **Batches.** Inserts, updates and deletes are collected and sent as JDBC batches of 500 rows, and each batch is committed (InitiumDb DEC-022). No transaction spans a table, a transfer or the job; a large synchronization does not hold locks, Oracle undo or PostgreSQL's vacuum horizon until its end.
+- **Batches.** Inserts, updates and deletes are collected and sent as JDBC batches of 500 rows, and each batch is committed. No transaction spans a table, a transfer or the job; a large synchronization does not hold locks, Oracle undo or PostgreSQL's vacuum horizon until its end.
 - **Order.** Inserts and updates are applied in table order. Deletes are kept as row locators with their key values and run at the end of the transfer, in reverse table order, so children go before their parents. Constraints declared `DEFERRABLE INITIALLY DEFERRED` are checked at each commit.
 - **Concurrent changes.** ConciliumDb takes no locks. Every `UPDATE` and `DELETE` matches both the row locator and the key values read from the target (`IS NULL` for a null key value). A statement that affects no row means the target changed after it was read. It does not stop the run: it is written to standard error as soon as its batch reports it, naming the table and the position of the row in the target read (never its key), and the remaining rows, tables, hooks and transfers are processed; the run then exits with `1`, and running it again applies what still differs. The key check keeps a locator that was reused for a row with another key from changing that row. Writes by other sessions to rows outside the scope do not interfere, so no write-free window is needed when only ConciliumDb writes the rows inside the scope. When other sessions also write them, the run can fail, or overwrite or delete what they changed. SQL hooks that affect other sessions, such as disabling triggers or constraints, can require a window without writes.
 - **Long reads.** The source and target snapshots last as long as the transfer. On Oracle a very long transfer can fail with `ORA-01555` when undo is too small; split the job into more transfers or narrow `where`.
 - **Failures.** Any other failure rolls back only the batch in progress and stops the run; earlier batches, tables and transfers stay committed, and there is **no distributed transaction**. Re-running `cdb-sync` reads both sides again and applies only what still differs.
 
-**A failed or interrupted run leaves the target partly synchronized**, as in InitiumDb: only a successful run brings it to the source's state.
+**A failed or interrupted run leaves the target partly synchronized**: only a successful run brings it to the source's state.
 
 ## SQL hooks
 
-Hooks are InitiumDb's, with the `cdb:` prefix: plain SQL statements ending in `;` (a `;` inside a literal, identifier or comment of the target's dialect, such as PostgreSQL `E'...'` or Oracle `q'[...]'`, does not end one; a PostgreSQL dollar-quoted body holding `;` is refused), run on the target in autocommit, exactly as written, with no procedural blocks (InitiumDb DEC-007). They handle what ConciliumDb deliberately does not: disabling or re-enabling triggers, cleaning rows outside the scope, resynchronizing sequences and identities.
+Hooks are plain SQL statements ending in `;` (a `;` inside a literal, identifier or comment of the target's dialect, such as PostgreSQL `E'...'` or Oracle `q'[...]'`, does not end one; a PostgreSQL dollar-quoted body holding `;` is refused), run on the target in autocommit, exactly as written, with no procedural blocks. They handle what ConciliumDb deliberately does not: disabling or re-enabling triggers, cleaning rows outside the scope, resynchronizing sequences and identities.
 
-- **Conditional statements**: `-- cdb:run-if <query>` and `-- cdb:skip-if <query>` before a statement run it only if the query returns a row (or none). A `-- cdb:` comment that is not a valid directive fails the transfer before its pre hook runs (InitiumDb DEC-010).
-- **Hook variables**: `-- cdb:set <query>` reads one row and stores its columns as variables of the transfer, used as bind variables (`:name`), typed SQL literals (`${name}`) or identifiers (`$${name}`), with InitiumDb's rules for names, quoting and supported literal types (InitiumDb DEC-020). Variable values are never printed, and neither are the names a `cdb:set` query returns, since an alias can be built from a value: the log reports how many variables were set.
+- **Conditional statements**: `-- cdb:run-if <query>` and `-- cdb:skip-if <query>` before a statement run it only if the query returns a row (or none). A `-- cdb:` comment that is not a valid directive fails the transfer before its pre hook runs.
+- **Hook variables**: `-- cdb:set <query>` reads exactly one row and stores each column, under its label, as a variable of the transfer. A label starts with a letter or `_` and holds letters, digits and `_`; names are case-insensitive, and an undefined one fails. A variable is used in one of three ways:
+  - `:name` is a bind variable, sent with its type; `NULL` is allowed.
+  - `${name}` is replaced by an SQL literal of the target's dialect: exact numbers, text, dates, timestamps without time zone and, on PostgreSQL, booleans. `NULL` and other types fail.
+  - `$${name}` is replaced by the text as is, once checked to be an identifier, optionally qualified by a schema. Inside a double-quoted identifier it is the only form replaced, and takes no schema.
+
+  Nothing is replaced inside single-quoted literals, comments or PostgreSQL's `E'...'` and dollar-quoted strings. Variable values are never printed, and neither are the names a `cdb:set` query returns, since an alias can be built from a value: the log reports how many variables were set.
 
 ```sql
 -- cdb:set SELECT max(customer_id) AS max_id FROM crm.customer
@@ -397,7 +401,7 @@ Hooks must be idempotent or guarded, since re-running the command is the recover
 
 ## Environment configuration
 
-Environment configuration maps aliases to physical databases and is kept separate from the job, as in InitiumDb:
+Environment configuration maps aliases to physical databases and is kept separate from the job:
 
 ```yaml
 version: 1
@@ -414,10 +418,19 @@ databases:
     username: "SYNC_USER"
 ```
 
-- **Names.** Aliases and credential names are upper case: letters `A-Z`, digits and `_`, starting with a letter. Lookups are exact.
-- **`credential`** is optional and defaults to the alias.
+- **Names.** Aliases are upper case: letters `A-Z`, digits and `_`, starting with a letter. Environment names are lower case: letters `a-z` and digits, starting with a letter. Lookups are exact.
+- **Passwords** are never written in this file: they come from a variable or from the local secrets file (see [Connections and secrets](#connections-and-secrets)). A `credential` field fails: the password is looked up by the alias.
 - **`protected`** is optional, at the top of the environment file (see below). When present it must be `true` or `false`: `protected:` without a value, or `protected: null`, fails instead of reading as unprotected.
-- **Environment variables.** `CDB_<ALIAS>_ENGINE`, `CDB_<ALIAS>_URL` and `CDB_<ALIAS>_USER` override the file, and the password comes from `CDB_CREDENTIAL_<NAME>`. When `--source-environment` names another environment, these variables apply to the target only, and every source alias reads `CDB_SOURCE_<ALIAS>_ENGINE`, `CDB_SOURCE_<ALIAS>_URL`, `CDB_SOURCE_<ALIAS>_USER` and `CDB_SOURCE_CREDENTIAL_<NAME>` instead, so one shell can hold both environments without ambiguity. When source and target are the same environment, every alias uses the `CDB_` variables.
+- **Environment variables.** Every setting of a connection can come from a variable named after the environment, in upper case, and the alias; a variable wins over the file:
+
+  | Setting | Variable | For `CRM` in `qa` |
+  |---|---|---|
+  | `engine` | `CDB_<ENV>_<ALIAS>_ENGINE` | `CDB_QA_CRM_ENGINE` |
+  | `jdbcUrl` | `CDB_<ENV>_<ALIAS>_URL` | `CDB_QA_CRM_URL` |
+  | `username` | `CDB_<ENV>_<ALIAS>_USER` | `CDB_QA_CRM_USER` |
+  | password | `CDB_<ENV>_<ALIAS>_PASSWORD` | `CDB_QA_CRM_PASSWORD` |
+
+  Source and target are named the same way, each by its own environment, so one shell can hold both: with `--source-environment dev --environment qa`, the source `CRM` reads the `CDB_DEV_CRM_*` variables and the target `CRM` the `CDB_QA_CRM_*` ones.
 - **`databases`** may be omitted, for an environment file that only declares `protected: true` and takes every database from variables.
 
 ### Protected environments
@@ -432,9 +445,9 @@ protected: true
 
 - `cdb-sync` refuses to run, before reading any row, when a target alias resolves in a protected environment and `--confirm` does not name that environment exactly (`--confirm prod`). The confirmation names the environment, not a yes/no answer, so a command copied from another environment does not pass.
 - `cdb-diff` never needs it, since it writes nothing; reading a protected environment as a source needs no confirmation either.
-- `CDB_PROTECTED=true` protects the target environment as well, which covers an environment whose databases all come from environment variables and that has no file. The variable can only add protection: `CDB_PROTECTED=false` does not lift `protected: true` from a file, and any value other than `true` or `false`, an empty one included, fails.
+- `CDB_<ENV>_PROTECTED=true` (`CDB_PROD_PROTECTED` for `prod`) protects the environment as well, which covers an environment whose databases all come from environment variables and that has no file. The variable can only add protection: `false` does not lift `protected: true` from a file, and any value other than `true` or `false`, an empty one included, fails. A `CDB_PROTECTED` variable, without an environment name, also fails instead of being ignored.
 - `limits:` next to `protected: true` sets the default [limits](#limits) of every table of the environment, with the same syntax; each kind a table does not declare takes the default, and a table's own value wins, `unlimited` included. `limits` without `protected: true` fails. The defaults are those of the target environment.
-- **Automatic protection by database.** A target database is protected unless it proves otherwise: before writing, `cdb-sync` looks for a table `CDB_UNPROTECTED` in the schema of the user it connects as, with exactly one row whose `ENVIRONMENT` column holds the name given in `--environment`. Without it (or if the user cannot see or read it, if it holds several rows, or if it names another environment), the database is treated as protected: `--confirm <environment>` is required and the default limits below apply, even if the environment file does not say `protected: true`. With the marker, the configuration decides: `protected: true` or `CDB_PROTECTED` still protect, and the marker never removes them. The environment name inside the marker keeps a clone of another environment's database protected. ConciliumDb never creates or changes the marker: a DBA releases a database on purpose, for example:
+- **Automatic protection by database.** A target database is protected unless it proves otherwise: before writing, `cdb-sync` looks for a table `CDB_UNPROTECTED` in the schema of the user it connects as, with exactly one row whose `ENVIRONMENT` column holds the name given in `--environment`. Without it (or if the user cannot see or read it, if it holds several rows, or if it names another environment), the database is treated as protected: `--confirm <environment>` is required and the default limits below apply, even if the environment file does not say `protected: true`. With the marker, the configuration decides: `protected: true` or `CDB_<ENV>_PROTECTED` still protect, and the marker never removes them. The environment name inside the marker keeps a clone of another environment's database protected. ConciliumDb never creates or changes the marker: a DBA releases a database on purpose, for example:
 
   ```sql
   CREATE TABLE CDB_UNPROTECTED (ENVIRONMENT VARCHAR(100) NOT NULL);
@@ -460,20 +473,29 @@ protected: true
   ```
 
   This applies to sessions opened afterwards, and also affects other applications that connect as that user. Declaring `schema` in the tables file fixes the table lookup alone; unqualified names in hooks still follow `search_path`.
-- **A protected environment or database always limits the changes**, even without `limits:` (also one protected only by `CDB_PROTECTED`, or by a missing marker): each kind that neither the table nor the environment declares is limited to 10% for deletes and 50% for inserts and updates. A first load into an empty target, or a table that legitimately changes more, needs `unlimited` for that kind, in the table or in the environment's `limits`. An environment that is not protected has no limit unless a table declares one.
+- **A protected environment or database always limits the changes**, even without `limits:` (also one protected only by `CDB_<ENV>_PROTECTED`, or by a missing marker): each kind that neither the table nor the environment declares is limited to 10% for deletes and 50% for inserts and updates. A first load into an empty target, or a table that legitimately changes more, needs `unlimited` for that kind, in the table or in the environment's `limits`. An environment that is not protected has no limit unless a table declares one.
 - The recommended practice for protected targets is to run `cdb-diff` first and review its counts, then `cdb-sync` with `--confirm`, and to use an account that holds only the privileges of the job (`DELETE` only on tables with `delete: true`).
 
 ## Connections and secrets
 
-Secrets are never stored in the job files and never appear in logs. The built-in credential provider reads each password from `CDB_CREDENTIAL_<NAME>`, falling back to the encrypted local secrets file. Other sources (a corporate vault, a CI/CD secret store) are added as credential providers; see [`DEVELOPMENT.md`](DEVELOPMENT.md#credential-providers).
+Passwords are never stored in the job files and never appear in logs. The built-in password provider reads each one from `CDB_<ENV>_<ALIAS>_PASSWORD` (set but empty means an empty password), falling back to the entry of the alias in the encrypted local secrets file of the environment, `<config-dir>/<environment>.secrets.json`:
+
+```json
+{
+  "CRM": "",
+  "GL_COPY": ""
+}
+```
+
+Other sources (a corporate vault, a scheduler's secret store) are added as password providers; see [`DEVELOPMENT.md`](DEVELOPMENT.md#password-providers).
 
 ### Initialization
 
-`cdb-init` is **cumulative and never overwrites**, like `idb-init`. `--pair` is repeatable (at least one) and takes `SOURCE:TARGET`, or `ENGINE:SOURCE:ENGINE:TARGET` to set the engines of new environment entries (`oracle` or `postgresql`, default `oracle`). For each pair it ensures a transfer in `job.yml`, a `<SOURCE>.<TARGET>.tables.yml` template and empty hooks in the job directory, entries for the aliases in the source and target environment files, and empty secrets. Aliases are upper-cased and engines lower-cased. Source aliases go to the `--source-environment` file (default: `--environment`) and target aliases to the `--environment` file; the secrets file of each environment gets an empty entry per alias. When pairs give one alias of one environment its engine more than once, a given engine wins over an omitted one and two different engines fail. Nothing is written when any file cannot be read or extended or when two files would land on the same path (the job directory used as `--config-dir` with an environment named `job`), and the master key is created only after the files were written. Existing entries and files are never modified; YAML is rewritten with a YAML library, so comments of a rewritten file are not kept.
+`cdb-init` is **cumulative and never overwrites**. `--pair` is repeatable (at least one) and takes `SOURCE:TARGET`, or `ENGINE:SOURCE:ENGINE:TARGET` to set the engines of new environment entries (`oracle` or `postgresql`, default `oracle`). For each pair it ensures a transfer in `job.yml`, a `<SOURCE>.<TARGET>.tables.yml` template and empty hooks in the job directory, entries for the aliases in the source and target environment files, and empty secrets. Aliases are upper-cased and engines lower-cased. Source aliases go to the `--source-environment` file (default: `--environment`) and target aliases to the `--environment` file; the secrets file of each environment gets an empty entry per alias. When pairs give one alias of one environment its engine more than once, a given engine wins over an omitted one and two different engines fail. Nothing is written when any file cannot be read or extended or when two files would land on the same path (the job directory used as `--config-dir` with an environment named `job`), and the master key is created only after the files were written. Existing entries and files are never modified; YAML is rewritten with a YAML library, so comments of a rewritten file are not kept.
 
 ### Local secrets
 
-`cdb-crypt` encrypts every non-empty cleartext value of `<config-dir>/<environment>.secrets.json` in place with AES-256-GCM (`enc:v1:aes256gcm:<nonce>:<ciphertext>`, the same format as InitiumDb). The master key comes from `CDB_MASTER_KEY` or `~/.conciliumdb/cdb.key`, created with owner-only permissions. `cdb-diff` and `cdb-sync` encrypt cleartext values on the fly when the secrets file is the source of a password. Protection at rest on one machine, not a vault: anyone holding the key can decrypt.
+`cdb-crypt` encrypts every non-empty cleartext value of `<config-dir>/<environment>.secrets.json` in place with AES-256-GCM (`enc:v1:aes256gcm:<nonce>:<ciphertext>`). The master key comes from `CDB_MASTER_KEY` or `~/.conciliumdb/cdb.key`, created with owner-only permissions. `cdb-diff` and `cdb-sync` encrypt cleartext values on the fly when the secrets file is the source of a password. Protection at rest on one machine, not a vault: anyone holding the key can decrypt.
 
 ## Runtime and database support
 
@@ -536,4 +558,4 @@ All intellectual property and trademarks for ConciliumDb are owned by **Inversio
 
 ## Project intent
 
-ConciliumDb aims to make **bringing one table in line with another a predictable, reviewable command**, across engines, without turning it into a replication platform.
+ConciliumDb aims to **bring a set of tables in line with their source, across engines, with one command whose changes can be reviewed before they are applied** (`cdb-diff`) and that is safe to run again, without becoming a replication platform.
