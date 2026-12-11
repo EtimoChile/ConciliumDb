@@ -2,14 +2,18 @@ package cl.etimo.conciliumdb.core;
 
 import cl.etimo.conciliumdb.db.DatabaseEngine;
 import cl.etimo.conciliumdb.db.ReadQuery;
+import cl.etimo.conciliumdb.db.Reference;
+import cl.etimo.conciliumdb.db.StoredTable;
 import cl.etimo.conciliumdb.db.TableDescription;
 import java.io.PrintStream;
 import java.sql.Connection;
 import java.sql.SQLException;
 import java.sql.Statement;
 import java.util.ArrayList;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Objects;
+import java.util.Set;
 import java.util.function.Function;
 
 /**
@@ -35,6 +39,13 @@ public final class JobRunner {
     private final Limits limits;
     private Merge.Counts counts;
     private TableWriter writer;
+
+    /** Whether another table of the transfer references this one by foreign key. */
+    private boolean referenced;
+
+    /** The condition that no other row references a row deleted, for a self-referencing table. */
+    private String guard;
+
     private long nanos;
 
     Work(TablePlan plan, Limits limits) {
@@ -200,6 +211,9 @@ public final class JobRunner {
       if (apply) {
         writer.setAutoCommit(true);
         Hooks.run(writer, targetEngine, pre, variables, "pre hook", out);
+      }
+      if (apply) {
+        markReferenced(works, targetEngine, writer);
       }
       // after the pre hook, so that the target is read as it left it
       snapshot(sourceEngine, sourceReader, "source", tables(works, true));
@@ -459,6 +473,76 @@ public final class JobRunner {
     }
   }
 
+  /**
+   * Marks the tables whose deletes wait for the end of the transfer (InitiumDb DEC-027, DEC-029): a
+   * table that a table of the transfer references through a foreign key the database enforces,
+   * without deleting in cascade, since a child row merged later may still reference a row to
+   * delete, and a table that references itself, which also gets the guard of its deletes. Keys are
+   * read now, after the pre hook, which may have enabled or disabled constraints. The deletes of
+   * any other table run in batches as its rows are processed.
+   */
+  private static void markReferenced(List<Work> works, DatabaseEngine engine, Connection writer)
+      throws SQLException {
+    String session = writer.getSchema();
+    Set<StoredTable> transfer = new HashSet<>();
+    for (Work work : works) {
+      transfer.add(stored(work, session));
+    }
+    for (Work work : works) {
+      StoredTable table = stored(work, session);
+      List<Reference> references = engine.enforcedReferences(writer, table);
+      for (Reference reference : references) {
+        if (reference.child().equals(table)
+            || !reference.cascade() && transfer.contains(reference.child())) {
+          work.referenced = true;
+        }
+      }
+      work.guard = unreferenced(table, references);
+    }
+  }
+
+  private static StoredTable stored(Work work, String session) {
+    String schema = work.plan.targetSchema() != null ? work.plan.targetSchema() : session;
+    return new StoredTable(schema, work.plan.targetTable());
+  }
+
+  /**
+   * The condition, on the row deleted as {@link TableWriter#ROW}, that no other row of the table
+   * references it through an enforced foreign key of the table to itself; {@code null} when it has
+   * none.
+   */
+  private static String unreferenced(StoredTable table, List<Reference> references) {
+    List<String> conditions = new ArrayList<>();
+    for (Reference reference : references) {
+      if (!reference.child().equals(table)) {
+        continue;
+      }
+      List<String> refers = new ArrayList<>();
+      List<String> same = new ArrayList<>();
+      for (int i = 0; i < reference.columns().size(); i++) {
+        String column = ReadQuery.quote(reference.columns().get(i));
+        String referenced = ReadQuery.quote(reference.referenced().get(i));
+        refers.add(TableWriter.REF + "." + column + " = " + TableWriter.ROW + "." + referenced);
+        // the referenced columns are unique: equal only on the row itself
+        same.add(TableWriter.REF + "." + referenced + " = " + TableWriter.ROW + "." + referenced);
+      }
+      conditions.add(
+          "(" + String.join(" AND ", refers) + " AND NOT (" + String.join(" AND ", same) + "))");
+    }
+    if (conditions.isEmpty()) {
+      return null;
+    }
+    return "NOT EXISTS (SELECT 1 FROM "
+        + ReadQuery.quote(table.schema())
+        + "."
+        + ReadQuery.quote(table.name())
+        + " "
+        + TableWriter.REF
+        + " WHERE "
+        + String.join(" OR ", conditions)
+        + ")";
+  }
+
   /** Merges one table; with a writer connection, applies the differences. */
   private void merge(
       JobConfig.Transfer transfer,
@@ -475,6 +559,10 @@ public final class JobRunner {
             ? null
             : new TableWriter(writerConnection, targetEngine, plan, err::println);
     work.writer = writer;
+    if (writer != null) {
+      writer.deferDeletes(work.referenced);
+      writer.guard(work.guard);
+    }
     KeyOrder order = order(plan, targetEngine);
     try (writer;
         TableRows from = TableRows.open(sourceReader, plan, sourceEngine, true);
@@ -525,6 +613,9 @@ public final class JobRunner {
               });
       if (writer != null) {
         writer.flush();
+        if (!work.referenced) {
+          writer.delete();
+        }
       }
     }
     work.nanos = System.nanoTime() - start;

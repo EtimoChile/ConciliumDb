@@ -5,15 +5,20 @@ import cl.etimo.conciliumdb.core.KeyOrder;
 import cl.etimo.conciliumdb.core.TypeFamily;
 import cl.etimo.conciliumdb.db.DatabaseEngine;
 import cl.etimo.conciliumdb.db.Dictionary;
+import cl.etimo.conciliumdb.db.Reference;
+import cl.etimo.conciliumdb.db.StoredTable;
 import cl.etimo.conciliumdb.db.TableDescription;
 import java.sql.Connection;
+import java.sql.DatabaseMetaData;
 import java.sql.PreparedStatement;
 import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.sql.Types;
 import java.util.ArrayList;
 import java.util.Comparator;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
 
 /**
@@ -115,6 +120,35 @@ class H2Engine implements DatabaseEngine {
       case EXACT_NUMBER -> KeyOrder.NUMBERS;
       default -> KeyOrder.NATURAL;
     };
+  }
+
+  @Override
+  public List<Reference> enforcedReferences(Connection connection, StoredTable table)
+      throws SQLException {
+    List<Reference> references = new ArrayList<>();
+    Map<String, Reference> byName = new LinkedHashMap<>();
+    Map<String, List<String>> columns = new LinkedHashMap<>();
+    Map<String, List<String>> referenced = new LinkedHashMap<>();
+    try (ResultSet keys =
+        connection.getMetaData().getExportedKeys(null, table.schema(), table.name())) {
+      while (keys.next()) {
+        String id = keys.getString("FKTABLE_SCHEM") + "." + keys.getString("FK_NAME");
+        byName.putIfAbsent(
+            id,
+            new Reference(
+                new StoredTable(keys.getString("FKTABLE_SCHEM"), keys.getString("FKTABLE_NAME")),
+                keys.getInt("DELETE_RULE") == DatabaseMetaData.importedKeyCascade,
+                List.of(),
+                List.of()));
+        columns.computeIfAbsent(id, k -> new ArrayList<>()).add(keys.getString("FKCOLUMN_NAME"));
+        referenced.computeIfAbsent(id, k -> new ArrayList<>()).add(keys.getString("PKCOLUMN_NAME"));
+      }
+    }
+    byName.forEach(
+        (id, r) ->
+            references.add(
+                new Reference(r.child(), r.cascade(), columns.get(id), referenced.get(id))));
+    return references;
   }
 
   @Override

@@ -6,7 +6,10 @@ import cl.etimo.conciliumdb.core.TypeFamily;
 import cl.etimo.conciliumdb.core.ValueException;
 import cl.etimo.conciliumdb.db.DatabaseEngine;
 import cl.etimo.conciliumdb.db.Dictionary;
+import cl.etimo.conciliumdb.db.Reference;
+import cl.etimo.conciliumdb.db.References;
 import cl.etimo.conciliumdb.db.SqlLiterals;
+import cl.etimo.conciliumdb.db.StoredTable;
 import cl.etimo.conciliumdb.db.TableDescription;
 import java.math.BigDecimal;
 import java.sql.Connection;
@@ -499,6 +502,59 @@ public final class PostgresqlEngine implements DatabaseEngine {
         ResultSet rows = statement.executeQuery(sql)) {
       rows.next();
       return rows.getString(1);
+    }
+  }
+
+  /**
+   * A foreign key is enforced on deletes by its internal delete trigger on the referenced table
+   * (for a partitioned table, on its partitions, under the constraints cloned from it). It counts
+   * when one of them fires in this session: {@code ALTER TABLE ... DISABLE TRIGGER ALL} disables
+   * them ({@code D}); {@code O} fires unless {@code session_replication_role} is {@code replica},
+   * {@code R} only then, {@code A} always. A key {@code NOT ENFORCED} has no trigger.
+   *
+   * <p>The keys read are those referencing the table or a partitioned table it is a partition of.
+   * Each is returned with the constraints cloned from it, each naming its own referencing table, so
+   * that a case naming a partition of the referencing table finds it.
+   */
+  @Override
+  public List<Reference> enforcedReferences(Connection connection, StoredTable table)
+      throws SQLException {
+    String sql =
+        "WITH RECURSIVE target (oid) AS ("
+            + " SELECT pc.oid FROM pg_class pc JOIN pg_namespace pn ON pn.oid = pc.relnamespace"
+            + " WHERE pn.nspname = ? AND pc.relname = ?),"
+            // the table and, for a partition, the partitioned tables above it
+            + " referenced (oid) AS ("
+            + " SELECT oid FROM target"
+            + " UNION SELECT a.relid FROM target CROSS JOIN LATERAL pg_partition_ancestors(target.oid) a),"
+            + " fk (root, oid) AS ("
+            + " SELECT con.oid, con.oid FROM pg_constraint con"
+            + " WHERE con.contype = 'f' AND con.conparentid = 0"
+            + " AND con.confrelid IN (SELECT oid FROM referenced)"
+            + " UNION ALL"
+            + " SELECT fk.root, d.oid FROM pg_constraint d JOIN fk ON d.conparentid = fk.oid),"
+            + " enforced AS ("
+            + " SELECT DISTINCT fk.root FROM fk JOIN pg_trigger t ON t.tgconstraint = fk.oid"
+            + " WHERE (t.tgtype & 8) <> 0"
+            + " AND (t.tgenabled = 'A'"
+            + " OR t.tgenabled = 'O' AND current_setting('session_replication_role') <> 'replica'"
+            + " OR t.tgenabled = 'R' AND current_setting('session_replication_role') = 'replica'))"
+            + " SELECT cn.nspname, cc.relname, con.conname, con.confdeltype, ca.attname, pa.attname"
+            // every constraint of the tree, so that a partition of the referencing table is named
+            + " FROM enforced e JOIN fk ON fk.root = e.root JOIN pg_constraint con ON con.oid = fk.oid"
+            + " JOIN pg_class cc ON cc.oid = con.conrelid"
+            + " JOIN pg_namespace cn ON cn.oid = cc.relnamespace"
+            + " CROSS JOIN LATERAL unnest(con.conkey, con.confkey) WITH ORDINALITY"
+            + " AS k (child, parent, n)"
+            + " JOIN pg_attribute ca ON ca.attrelid = con.conrelid AND ca.attnum = k.child"
+            + " JOIN pg_attribute pa ON pa.attrelid = con.confrelid AND pa.attnum = k.parent"
+            + " ORDER BY cn.nspname, cc.relname, con.conname, k.n";
+    try (PreparedStatement statement = connection.prepareStatement(sql)) {
+      statement.setString(1, table.schema());
+      statement.setString(2, table.name());
+      try (ResultSet rs = statement.executeQuery()) {
+        return References.read(rs, "c");
+      }
     }
   }
 }
