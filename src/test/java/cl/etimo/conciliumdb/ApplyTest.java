@@ -64,6 +64,77 @@ class ApplyTest {
   }
 
   @Test
+  void deletesOfATableNoOtherTableReferencesRunWithItsMerge() {
+    // Spec: README.md > Applying changes (only referenced tables defer their deletes)
+    // Given
+    db.both(
+        "CREATE TABLE ALONE (ID INTEGER PRIMARY KEY)",
+        "CREATE TABLE PARENT (ID INTEGER PRIMARY KEY)",
+        "CREATE TABLE CHILD (ID INTEGER PRIMARY KEY, PARENT_ID INTEGER REFERENCES PARENT)");
+    db.target(
+        "INSERT INTO ALONE VALUES (1)",
+        "INSERT INTO PARENT VALUES (1)",
+        "INSERT INTO CHILD VALUES (10, 1)");
+    db.tables(
+        "tables:\n  - name: ALONE\n    delete: true\n  - name: PARENT\n    delete: true\n"
+            + "  - name: CHILD\n    delete: true\n");
+
+    // When
+    CliRun run = db.sync();
+
+    // Then
+    assertThat(run.exitCode()).as(run.err()).isZero();
+    // only PARENT, which CHILD references, waits for the end of the transfer
+    assertThat(run.out().indexOf("ALONE:")).isLessThan(run.out().indexOf("CHILD:"));
+    assertThat(run.out().indexOf("CHILD:")).isLessThan(run.out().indexOf("PARENT:"));
+    assertThat(db.targetRows("SELECT ID FROM ALONE")).isEmpty();
+    assertThat(db.targetRows("SELECT ID FROM PARENT")).isEmpty();
+  }
+
+  @Test
+  void aChildMovedAwayFromADeletedParentIsUpdatedBeforeACascadingDeleteRuns() {
+    // Spec: README.md > Applying changes (a cascading key still defers the parent's deletes)
+    // Given
+    db.both(
+        "CREATE TABLE PARENT (ID INTEGER PRIMARY KEY)",
+        "CREATE TABLE CHILD (ID INTEGER PRIMARY KEY,"
+            + " PARENT_ID INTEGER REFERENCES PARENT ON DELETE CASCADE)");
+    db.source("INSERT INTO PARENT VALUES (2)", "INSERT INTO CHILD VALUES (10, 2)");
+    db.target("INSERT INTO PARENT VALUES (1)", "INSERT INTO CHILD VALUES (10, 1)");
+    db.tables("tables:\n  - name: PARENT\n    delete: true\n  - name: CHILD\n");
+
+    // When
+    CliRun run = db.sync();
+
+    // Then
+    assertThat(run.exitCode()).as(run.err()).isZero();
+    assertThat(db.targetRows("SELECT PARENT_ID FROM CHILD")).containsExactly("2");
+    assertThat(db.targetRows("SELECT ID FROM PARENT")).containsExactly("2");
+  }
+
+  @Test
+  void aTableThatReferencesItselfDeletesChildRowsBeforeTheirParents() {
+    // Spec: README.md > Applying changes (self-referencing tables delete in rounds)
+    // Given
+    db.both("CREATE TABLE NODE (ID INTEGER PRIMARY KEY, UP INTEGER REFERENCES NODE)");
+    db.target(
+        "INSERT INTO NODE VALUES (1, NULL)",
+        "INSERT INTO NODE VALUES (2, 1)",
+        "INSERT INTO NODE VALUES (3, 2)",
+        "INSERT INTO NODE VALUES (4, NULL)");
+    db.source("INSERT INTO NODE VALUES (4, NULL)");
+    db.tables("tables:\n  - name: NODE\n    delete: true\n");
+
+    // When
+    CliRun run = db.sync();
+
+    // Then
+    assertThat(run.exitCode()).as(run.err()).isZero();
+    assertThat(run.out()).contains("3 deleted");
+    assertThat(db.targetRows("SELECT ID FROM NODE")).containsExactly("4");
+  }
+
+  @Test
   void rowsWithNullKeyValuesAreUpdatedAndDeleted() {
     // Spec: README.md > Applying changes (IS NULL for a null key value)
     // Given
