@@ -92,6 +92,27 @@ class ApplyTest {
   }
 
   @Test
+  void aChildMovedAwayFromADeletedParentIsUpdatedBeforeACascadingDeleteRuns() {
+    // Spec: README.md > Applying changes (a cascading key still defers the parent's deletes)
+    // Given
+    db.both(
+        "CREATE TABLE PARENT (ID INTEGER PRIMARY KEY)",
+        "CREATE TABLE CHILD (ID INTEGER PRIMARY KEY,"
+            + " PARENT_ID INTEGER REFERENCES PARENT ON DELETE CASCADE)");
+    db.source("INSERT INTO PARENT VALUES (2)", "INSERT INTO CHILD VALUES (10, 2)");
+    db.target("INSERT INTO PARENT VALUES (1)", "INSERT INTO CHILD VALUES (10, 1)");
+    db.tables("tables:\n  - name: PARENT\n    delete: true\n  - name: CHILD\n");
+
+    // When
+    CliRun run = db.sync();
+
+    // Then
+    assertThat(run.exitCode()).as(run.err()).isZero();
+    assertThat(db.targetRows("SELECT PARENT_ID FROM CHILD")).containsExactly("2");
+    assertThat(db.targetRows("SELECT ID FROM PARENT")).containsExactly("2");
+  }
+
+  @Test
   void aTableThatReferencesItselfDeletesChildRowsBeforeTheirParents() {
     // Spec: README.md > Applying changes (self-referencing tables delete in rounds)
     // Given

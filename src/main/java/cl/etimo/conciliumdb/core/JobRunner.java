@@ -492,8 +492,7 @@ public final class JobRunner {
       StoredTable table = stored(work, session);
       List<Reference> references = engine.enforcedReferences(writer, table);
       for (Reference reference : references) {
-        if (reference.child().equals(table)
-            || !reference.cascade() && transfer.contains(reference.child())) {
+        if (reference.child().equals(table) || transfer.contains(reference.child())) {
           work.referenced = true;
         }
       }
