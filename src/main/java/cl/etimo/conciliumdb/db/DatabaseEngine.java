@@ -41,6 +41,13 @@ public interface DatabaseEngine {
   Optional<TableDescription> describe(Connection connection, String schema, String table)
       throws SQLException;
 
+  /**
+   * The foreign keys referencing {@code table} that the database enforces, on this connection and
+   * in its current state, when rows of the table are deleted (InitiumDb DEC-029). A disabled
+   * constraint, or one whose triggers do not fire in this session, is left out.
+   */
+  List<Reference> enforcedReferences(Connection connection, StoredTable table) throws SQLException;
+
   /** Table, in the schema of the connected user, whose row releases the automatic protection. */
   String UNPROTECTION_TABLE = "CDB_UNPROTECTED";
 

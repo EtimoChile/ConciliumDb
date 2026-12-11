@@ -6,7 +6,10 @@ import cl.etimo.conciliumdb.core.Lob;
 import cl.etimo.conciliumdb.core.TypeFamily;
 import cl.etimo.conciliumdb.db.DatabaseEngine;
 import cl.etimo.conciliumdb.db.Dictionary;
+import cl.etimo.conciliumdb.db.Reference;
+import cl.etimo.conciliumdb.db.References;
 import cl.etimo.conciliumdb.db.SqlLiterals;
+import cl.etimo.conciliumdb.db.StoredTable;
 import cl.etimo.conciliumdb.db.TableDescription;
 import java.math.BigDecimal;
 import java.nio.charset.Charset;
@@ -530,5 +533,34 @@ public final class OracleEngine implements DatabaseEngine {
       }
     }
     return sets;
+  }
+
+  /**
+   * Foreign keys whose constraint is {@code ENABLED} ({@code VALIDATE} or {@code NOVALIDATE}: both
+   * check every delete), from any schema whose constraints the user can see.
+   */
+  @Override
+  public List<Reference> enforcedReferences(Connection connection, StoredTable table)
+      throws SQLException {
+    String sql =
+        "SELECT c.OWNER, c.TABLE_NAME, c.CONSTRAINT_NAME, c.DELETE_RULE, cc.COLUMN_NAME,"
+            + " pc.COLUMN_NAME"
+            + " FROM ALL_CONSTRAINTS p"
+            + " JOIN ALL_CONSTRAINTS c ON c.R_OWNER = p.OWNER"
+            + " AND c.R_CONSTRAINT_NAME = p.CONSTRAINT_NAME"
+            + " JOIN ALL_CONS_COLUMNS cc ON cc.OWNER = c.OWNER"
+            + " AND cc.CONSTRAINT_NAME = c.CONSTRAINT_NAME"
+            + " JOIN ALL_CONS_COLUMNS pc ON pc.OWNER = p.OWNER"
+            + " AND pc.CONSTRAINT_NAME = p.CONSTRAINT_NAME AND pc.POSITION = cc.POSITION"
+            + " WHERE p.OWNER = ? AND p.TABLE_NAME = ? AND p.CONSTRAINT_TYPE IN ('P', 'U')"
+            + " AND c.CONSTRAINT_TYPE = 'R' AND c.STATUS = 'ENABLED'"
+            + " ORDER BY c.OWNER, c.CONSTRAINT_NAME, cc.POSITION";
+    try (PreparedStatement statement = connection.prepareStatement(sql)) {
+      statement.setString(1, table.schema());
+      statement.setString(2, table.name());
+      try (ResultSet rs = statement.executeQuery()) {
+        return References.read(rs, "CASCADE");
+      }
+    }
   }
 }

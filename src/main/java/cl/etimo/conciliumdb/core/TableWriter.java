@@ -24,6 +24,12 @@ final class TableWriter implements AutoCloseable {
 
   static final int BATCH = 500;
 
+  /** The alias of the row deleted in a guarded delete. */
+  static final String ROW = "cdb_row";
+
+  /** The alias of the other rows in a guard. */
+  static final String REF = "cdb_ref";
+
   /** A delete kept for the end of the transfer. */
   private record Delete(long row, String locator, List<Object> key) {}
 
@@ -31,6 +37,9 @@ final class TableWriter implements AutoCloseable {
   private static final class Batch {
     private final PreparedStatement statement;
     private final List<Long> rows = new ArrayList<>();
+
+    /** The deletes of a guarded round, in the order of {@code rows}. */
+    private final List<Delete> sent = new ArrayList<>();
 
     Batch(PreparedStatement statement) {
       this.statement = statement;
@@ -46,6 +55,8 @@ final class TableWriter implements AutoCloseable {
   private final List<TablePlan.Column> updateColumns;
   private final Map<List<Boolean>, Batch> updates = new LinkedHashMap<>();
   private final List<Delete> deletes = new ArrayList<>();
+  private boolean deferDeletes = true;
+  private String guard;
   private Batch inserts;
   private int uncommitted;
   private long inserted;
@@ -167,9 +178,32 @@ final class TableWriter implements AutoCloseable {
     }
   }
 
-  /** Keeps the delete of {@code target} for {@link #delete}. */
+  /**
+   * Whether the deletes wait for the end of the transfer (the default). Without it, they run in
+   * batches as the rows are processed, like the inserts and updates.
+   */
+  void deferDeletes(boolean defer) {
+    this.deferDeletes = defer;
+  }
+
+  /**
+   * The condition, on the row deleted as {@value #ROW}, that no other row of the table references
+   * it through an enforced foreign key of the table to itself, or {@code null} when it has none
+   * (InitiumDb DEC-027). With it, {@link #delete} deletes in rounds, a child row before its parent.
+   */
+  void guard(String guard) {
+    this.guard = guard;
+  }
+
+  /**
+   * Keeps the delete of {@code target} for {@link #delete}; when the deletes are not deferred, runs
+   * them once a batch is full.
+   */
   void keepDelete(Merge.Row target) {
     deletes.add(new Delete(target.number(), target.locator(), keyValues(target)));
+    if (!deferDeletes && deletes.size() == BATCH) {
+      delete();
+    }
   }
 
   /** Writes and commits the inserts and updates still pending. */
@@ -187,35 +221,89 @@ final class TableWriter implements AutoCloseable {
     }
   }
 
-  /** Runs the deletes kept for this table. */
+  /**
+   * Runs the deletes kept for this table. When the table references itself, a row is deleted only
+   * once no other row references it: each round goes from the last row to the first and keeps for
+   * the next round the rows still referenced, so a child row is deleted before its parent. When a
+   * round deletes nothing, the rows left are deleted without the condition, and the database
+   * reports a row still referenced.
+   */
   void delete() {
-    Map<List<Boolean>, Batch> batches = new LinkedHashMap<>();
+    List<Delete> remaining = new ArrayList<>(deletes);
+    deletes.clear();
     try {
-      for (Delete delete : deletes) {
+      while (guard != null && !remaining.isEmpty()) {
+        List<Delete> referenced = new ArrayList<>();
+        long round = deleteAll(remaining.reversed(), true, referenced);
+        deleted += round;
+        if (round == 0) {
+          break;
+        }
+        remaining = referenced;
+      }
+      deleted += deleteAll(remaining, false, null);
+    } catch (SQLException e) {
+      throw failed("delete", e);
+    }
+  }
+
+  /**
+   * Deletes {@code rows} in batches and returns how many it deleted. When guarded, a row that
+   * deletes nothing is still referenced and goes to {@code referenced}; otherwise it is reported as
+   * changed after it was read.
+   */
+  private long deleteAll(List<Delete> rows, boolean guarded, List<Delete> referenced)
+      throws SQLException {
+    Map<List<Boolean>, Batch> batches = new LinkedHashMap<>();
+    long count = 0;
+    try {
+      for (Delete delete : rows) {
         List<Boolean> nulls = delete.key().stream().map(v -> v == null).toList();
         Batch batch = batches.get(nulls);
         if (batch == null) {
-          batch = new Batch(connection.prepareStatement(deleteSql(nulls)));
+          batch = new Batch(connection.prepareStatement(deleteSql(nulls, guarded)));
           batches.put(nulls, batch);
         }
         bindRow(batch.statement, 1, delete.locator(), delete.key());
         batch.statement.addBatch();
         batch.rows.add(delete.row());
+        batch.sent.add(delete);
         if (batch.rows.size() == BATCH) {
-          deleted += execute(batch, "delete");
+          count += guarded ? executeGuarded(batch, referenced) : execute(batch, "delete");
         }
       }
       for (Batch batch : batches.values()) {
         if (!batch.rows.isEmpty()) {
-          deleted += execute(batch, "delete");
+          count += guarded ? executeGuarded(batch, referenced) : execute(batch, "delete");
         }
       }
-    } catch (SQLException e) {
-      throw failed("delete", e);
     } finally {
-      deletes.clear();
       close(batches.values().stream().map(b -> b.statement).toList());
     }
+    return count;
+  }
+
+  /** Executes a batch of guarded deletes; the rows that delete nothing go to {@code referenced}. */
+  private long executeGuarded(Batch batch, List<Delete> referenced) throws SQLException {
+    int[] counts = batch.statement.executeBatch();
+    long changed = 0;
+    for (int i = 0; i < counts.length; i++) {
+      if (counts[i] == Statement.SUCCESS_NO_INFO) {
+        throw new ConciliumDbException(
+            "Table '"
+                + plan.name()
+                + "': the JDBC driver does not report the rows a delete changes, so the delete"
+                + " cannot be checked.");
+      } else if (counts[i] > 0) {
+        changed += counts[i];
+      } else {
+        referenced.add(batch.sent.get(i));
+      }
+    }
+    commit();
+    batch.rows.clear();
+    batch.sent.clear();
+    return changed;
   }
 
   @Override
@@ -277,6 +365,7 @@ final class TableWriter implements AutoCloseable {
     }
     commit();
     batch.rows.clear();
+    batch.sent.clear();
     if (!none.isEmpty()) {
       missed(operation, none);
     }
@@ -362,8 +451,10 @@ final class TableWriter implements AutoCloseable {
         + where(nulls);
   }
 
-  private String deleteSql(List<Boolean> nulls) {
-    return "DELETE FROM " + table + where(nulls);
+  private String deleteSql(List<Boolean> nulls, boolean guarded) {
+    return guarded
+        ? "DELETE FROM " + table + " " + ROW + where(nulls) + " AND " + guard
+        : "DELETE FROM " + table + where(nulls);
   }
 
   /** The locator and the key values read with it. */
