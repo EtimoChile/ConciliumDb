@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.3.0 - 2026-12-12
+
+- `cdb-sync` runs the deletes of a table in batches as it merges it, and defers them to the end of the transfer only when an enforced foreign key references the table from the transfer or from itself.
+
 ## 0.2.0 - 2026-12-10
 
 - **Breaking.** Environment variables name the environment and the alias: `CDB_<ENV>_<ALIAS>_ENGINE`, `_URL`, `_USER` and `_PASSWORD`, and `CDB_<ENV>_PROTECTED`. They replace `CDB_<ALIAS>_*`, `CDB_SOURCE_*`, `CDB_CREDENTIAL_<NAME>` and `CDB_PROTECTED`; a leftover `CDB_PROTECTED` fails.
