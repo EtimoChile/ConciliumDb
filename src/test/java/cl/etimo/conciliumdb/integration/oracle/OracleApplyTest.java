@@ -35,9 +35,8 @@ class OracleApplyTest {
 
   @BeforeAll
   static void start() throws SQLException {
-    database =
-        new OracleContainer("gvenzl/oracle-free:23-slim-faststart")
-            .withStartupTimeout(Duration.ofMinutes(5));
+    database = new OracleContainer("gvenzl/oracle-free:23-slim-faststart");
+    database.withStartupTimeout(Duration.ofMinutes(5));
     database.start();
     connection =
         DriverManager.getConnection(

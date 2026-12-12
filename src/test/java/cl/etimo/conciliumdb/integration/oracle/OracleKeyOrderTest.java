@@ -37,9 +37,8 @@ class OracleKeyOrderTest {
   @BeforeAll
   static void start() throws SQLException {
     // the database takes about two minutes to open on a modest machine
-    database =
-        new OracleContainer("gvenzl/oracle-free:23-slim-faststart")
-            .withStartupTimeout(Duration.ofMinutes(5));
+    database = new OracleContainer("gvenzl/oracle-free:23-slim-faststart");
+    database.withStartupTimeout(Duration.ofMinutes(5));
     database.start();
     connection =
         DriverManager.getConnection(

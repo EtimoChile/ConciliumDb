@@ -59,6 +59,7 @@ final class CrossDatabases {
 
   private CrossDatabases() {}
 
+  @SuppressWarnings("resource") // shared until the JVM ends; Testcontainers removes it
   static synchronized Database oracle() throws SQLException {
     if (oracle == null) {
       // the database takes about two minutes to open on a modest machine
@@ -80,6 +81,7 @@ final class CrossDatabases {
     return oracle;
   }
 
+  @SuppressWarnings("resource") // shared until the JVM ends; Testcontainers removes it
   static synchronized Database postgresql() throws SQLException {
     if (postgresql == null) {
       PostgreSQLContainer container = new PostgreSQLContainer("postgres:17-alpine");
